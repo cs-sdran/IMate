@@ -39,10 +39,11 @@ const val MAX_OUTPUT = 8000
 val networkJson = Json { ignoreUnknownKeys = true }
 
 object ImportParseProfile {
-    fun fingerprint(mode: ImportMode, model: String, categories: List<String>): String {
+    fun fingerprint(mode: ImportMode, model: String, categories: List<String>, previousPipeline: Boolean = false): String {
         val context = if (mode == ImportMode.GENERAL) categories else emptyList()
         val version = if (mode == ImportMode.GENERAL) "GENERAL_CLASSIFY_V1" else "PROJECT_SPLIT_V1"
-        return sha256("extract1-clean1-chunk1-$mode-$version-schema2-$model-none-0-$MAX_OUTPUT-${Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), context)}".toByteArray())
+        val pipeline = if (previousPipeline) "extract1-clean1-chunk1" else "extract2-clean2-chunk2"
+        return sha256("$pipeline-$mode-$version-schema2-$model-none-0-$MAX_OUTPUT-${Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), context)}".toByteArray())
     }
 
     fun cacheKey(fileHash: String, fingerprint: String, lines: List<SourceLine>): String =

@@ -9,6 +9,7 @@ import com.imate.recite.core.domain.*
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import org.xmlpull.v1.XmlPullParser
@@ -19,7 +20,9 @@ import kotlin.coroutines.coroutineContext
 
 private const val MAX_BYTES = 50L * 1024 * 1024
 private const val MAX_CHARS = 2_000_000
-@Serializable data class SourceLine(val anchor: String, val location: String, val raw: String, val clean: String = raw)
+@Serializable data class SourceLine(val anchor: String, val location: String, val raw: String, val clean: String = raw,
+    val style: TextStyle? = null)
+@Serializable data class TextStyle(val font: String, val size: Float)
 data class Extraction(val lines: List<SourceLine>, val diagnostics: List<String>)
 data class ChunkPlan(val start: Int, val end: Int, val overlapStart: Int, val lines: List<SourceLine>)
 
@@ -78,18 +81,18 @@ class DocumentPipeline(private val context: Context) {
         PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
             require(!doc.isEncrypted) { "加密 PDF 请解密后导入" }
             require(doc.numberOfPages <= 500) { "PDF 超过 500 页，请拆分" }
-            val stripper = PDFTextStripper().apply { sortByPosition = true }
+            val stripper = StyledPdfStripper().apply { sortByPosition = true }
             for (page in 1..doc.numberOfPages) {
                 coroutineContext.ensureActive()
                 stripper.startPage = page; stripper.endPage = page
-                val text = stripper.getText(doc)
+                val (text, styled) = stripper.extractPage(doc)
                 chars += text.length
                 require(chars <= MAX_CHARS) { "文本超过 200 万字符，请拆分" }
                 if (text.count { it.isLetterOrDigit() } < 5 || text.count { it == '\uFFFD' } > text.length / 10) {
                     diagnostics += "第 $page 页疑似扫描、空白或编码异常"
                 }
                 text.lineSequence().filter { it.isNotBlank() }.forEachIndexed { i, line ->
-                    lines += SourceLine("P$page-S${i + 1}", "第 $page 页 · 第 ${i + 1} 行", line)
+                    lines += SourceLine("P$page-S${i + 1}", "第 $page 页 · 第 ${i + 1} 行", line, style = styled.getOrNull(i))
                 }
             }
         }
@@ -168,13 +171,52 @@ class DocumentPipeline(private val context: Context) {
     }
 }
 
+/** Track the predominant font of every written line, using the same text output as PDFTextStripper. */
+private class StyledPdfStripper : PDFTextStripper() {
+    private val captured = mutableListOf<Pair<String, TextStyle?>>()
+    private val line = StringBuilder()
+    private val weights = linkedMapOf<TextStyle, Int>()
+
+    private fun finishLine() {
+        if (line.isNotBlank()) captured += line.toString() to weights.maxByOrNull { it.value }?.key
+        line.clear(); weights.clear()
+    }
+
+    override fun writeString(text: String, positions: MutableList<TextPosition>) {
+        super.writeString(text, positions)
+        line.append(text)
+        positions.forEach { position ->
+            val font = position.font.name.orEmpty().substringAfter('+')
+            val style = TextStyle(font, kotlin.math.round(position.fontSizeInPt * 10) / 10f)
+            weights[style] = (weights[style] ?: 0) + position.unicode.orEmpty().length.coerceAtLeast(1)
+        }
+    }
+    override fun writeWordSeparator() { super.writeWordSeparator(); line.append(wordSeparator) }
+    override fun writeLineSeparator() { finishLine(); super.writeLineSeparator() }
+    override fun writeParagraphSeparator() { finishLine(); super.writeParagraphSeparator() }
+    override fun writePageEnd() { finishLine(); super.writePageEnd() }
+
+    fun extractPage(document: PDDocument): Pair<String, List<TextStyle?>> {
+        captured.clear(); line.clear(); weights.clear()
+        val text = getText(document)
+        finishLine()
+        val actual = text.lineSequence().filter { it.isNotBlank() }.toList()
+        // Never attach a font to the wrong line if the PDF layout produces unusual separator output.
+        val styles = if (actual.size == captured.size && actual.zip(captured).all { (a,b) -> a.trim() == b.first.trim() }) captured.map { it.second } else emptyList()
+        return text to styles
+    }
+}
+
 object TextCleaner {
     // Remove only repeated outer page lines and standalone page numbers at page edges.
     fun clean(extraction: Extraction): Extraction {
         val pages = extraction.lines.filter { it.anchor.startsWith("P") }.groupBy { it.anchor.substringBefore('-') }
-        val edgeAnchors = pages.values.flatMap { it.take(1) + it.takeLast(1) }
-        val repeated = edgeAnchors.groupingBy { it.raw.trim() }.eachCount().filterValues { it >= 3 }.keys
-        val remove = edgeAnchors.filter { it.raw.trim() in repeated || it.raw.trim().matches(Regex("(?:第\\s*)?\\d+\\s*(?:页)?")) }.map { it.anchor }.toSet()
+        val edgeAnchors = pages.values.flatMap { list -> (list.take(2) + list.takeLast(2)).distinctBy { it.anchor } }
+        fun edgePattern(line: SourceLine): String = line.raw.trim().replace(Regex("\\s+"), " ")
+            .replace(Regex("\\s+(?:第\\s*)?\\d{1,4}(?:\\s*页)?$"), " <页码>")
+        val repeated = edgeAnchors.groupBy(::edgePattern).filterValues { values -> values.map { it.anchor.substringBefore('-') }.distinct().size >= 3 }.keys
+        val outermost = pages.values.flatMap { it.take(1) + it.takeLast(1) }.map { it.anchor }.toSet()
+        val remove = edgeAnchors.filter { edgePattern(it) in repeated || (it.anchor in outermost && it.raw.trim().matches(Regex("(?:第\\s*)?\\d+\\s*(?:页)?"))) }.map { it.anchor }.toSet()
         val cleaned = extraction.lines.filterNot { it.anchor in remove }
         return extraction.copy(lines = cleaned, diagnostics = extraction.diagnostics + "清理 ${remove.size} 个重复页边/页码行")
     }
@@ -197,6 +239,7 @@ object ChunkPlanner {
             }
         }
         val plans = mutableListOf<ChunkPlan>()
+        val questionStarts = pieces.indices.filter { NumberedQuestionParser.number(pieces[it].clean) != null }.toSet()
         var start = 0
         while (start < pieces.size) {
             var end = start
@@ -204,9 +247,13 @@ object ChunkPlanner {
             while (end < pieces.size && (end == start || size + pieces[end].clean.length <= limit)) {
                 size += pieces[end].clean.length; end++
             }
+            if (questionStarts.size >= 2 && end < pieces.size) {
+                val boundary = questionStarts.filter { it > start && it <= end }.maxOrNull()
+                if (boundary != null) end = boundary
+            }
             var previous = start
             var retained = 0
-            while (previous > 0 && retained + pieces[previous - 1].clean.length <= overlap) {
+            while (start !in questionStarts && previous > 0 && retained + pieces[previous - 1].clean.length <= overlap) {
                 previous--; retained += pieces[previous].clean.length
             }
             plans += ChunkPlan(start, end, previous, pieces.subList(previous, end).toList())

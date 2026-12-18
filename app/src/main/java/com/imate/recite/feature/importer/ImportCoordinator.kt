@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 
 class ImportCoordinator(private val db: AppDatabase, private val pipeline: DocumentPipeline,
@@ -58,6 +59,11 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
             dao.updateJob(job.copy(state = "PREPARING", error = null))
             val source = requireNotNull(dao.document(job.documentId))
             val extracted = TextCleaner.clean(pipeline.extract(source))
+            if (job.importMode == ImportMode.PROJECT.name) {
+                NumberedQuestionParser.parse(extracted.lines)?.let { numbered ->
+                    saveLocalQuestions(job, extracted, numbered); return
+                }
+            }
             val plans = ChunkPlanner.plan(extracted.lines)
             require(plans.isNotEmpty()) { "清理后无正文可解析" }
             val chunks = plans.mapIndexed { index, plan ->
@@ -69,11 +75,66 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
             db.withTransaction {
                 dao.clearChunks(job.id)
                 chunks.forEach { dao.insertChunk(it) }
-                dao.updateJob(job.copy(state = "READY", totalChunks = chunks.size, diagnostics = extracted.diagnostics.joinToString("\n"), error = null))
+                val fingerprint = job.parseModel?.let { model ->
+                    ImportParseProfile.fingerprint(ImportMode.valueOf(job.importMode), model, job.categoryCandidatesJson?.let { Json.decodeFromString<List<String>>(it) } ?: emptyList())
+                } ?: job.configFingerprint
+                dao.updateJob(job.copy(state = "READY", configFingerprint = fingerprint, totalChunks = chunks.size, diagnostics = extracted.diagnostics.joinToString("\n"), error = null))
             }
         } catch (e: CancellationException) {
             withContext(NonCancellable) { dao.updateJob(job.copy(state = "INTERRUPTED", error = "提取已暂停")) }; throw e
         } catch (e: Exception) { dao.updateJob(job.copy(state = "FAILED", error = e.message?.take(200) ?: "文档提取失败")); throw e }
+    }
+
+    /** Re-extract a numbered PDF locally, including a pending task previously parsed by the API. */
+    suspend fun repairLocal(id: String): Int = withContext(Dispatchers.IO) { lock.withLock {
+        val job = requireNotNull(dao.job(id))
+        require(job.importMode == ImportMode.PROJECT.name && job.state !in setOf("RUNNING", "PREPARING", "CONFIRMED", "CANCELLED")) { "仅可重新整理未确认的项目导入任务" }
+        db.library().requireImportTarget(job)
+        val source = requireNotNull(dao.document(job.documentId))
+        val extracted = TextCleaner.clean(pipeline.extract(source))
+        val numbered = requireNotNull(NumberedQuestionParser.parse(extracted.lines)) { "原文结构无法可靠识别为连续编号问答，现有草稿已保留" }
+        saveLocalQuestions(job, extracted, numbered)
+        numbered.size
+    } }
+
+    private suspend fun saveLocalQuestions(job: ImportJob, extraction: Extraction, numbered: List<NumberedQuestion>) {
+        val file = File(pipeline.directory, "${job.id}-structured-${newId()}.json")
+        file.writeText(Json.encodeToString(ListSerializer(SourceLine.serializer()), extraction.lines))
+        val chunk = ImportChunk(jobId = job.id, ordinal = 0, primaryStart = 0, primaryEnd = extraction.lines.size, overlapStart = 0,
+            textRef = file.name, state = "SUCCESS")
+        try {
+            db.withTransaction {
+                val current = requireNotNull(dao.job(job.id)); db.library().requireImportTarget(current)
+                require(current.state !in setOf("CONFIRMED", "CANCELLED"))
+                val previous = dao.drafts(job.id)
+                val protected = previous.filter { it.edited || it.chunkId == null || it.lifecycle in setOf("DELETED", "MERGED") }
+                val oldChunks = dao.chunks(job.id)
+                dao.clearChunks(job.id)
+                dao.insertChunk(chunk)
+                previous.filter { it.lifecycle == "ACTIVE" && it !in protected }.forEach {
+                    dao.updateDraft(it.copy(lifecycle = "SUPERSEDED"))
+                }
+                for (item in numbered) {
+                    val first = item.lines.first(); val last = item.lines.last()
+                    val evidence = ResolvedSource(first.anchor, last.anchor, "${first.location} — ${last.location}", item.lines.joinToString("\n") { it.raw }, true)
+                    val anchors = Json.encodeToString(ListSerializer(ResolvedSource.serializer()), listOf(evidence))
+                    val matching = protected.filter { old ->
+                        NumberedQuestionParser.number(old.title) == item.number || DuplicateDetector.exactKey(old.title) == DuplicateDetector.exactKey(item.title) ||
+                            Json.decodeFromString<List<ResolvedSource>>(old.anchorsJson).any { source ->
+                                source.verified && source.startAnchor == first.anchor || NumberedQuestionParser.number(source.rawExcerpt.lineSequence().firstOrNull().orEmpty()) == item.number
+                            }
+                    }
+                    if (matching.isEmpty()) dao.insertDraft(ParseDraft(jobId = job.id, chunkId = chunk.id, categorySuggestion = null,
+                        title = item.title, answer = item.answer, confidence = null, warningsJson = "[\"LOCAL_STRUCTURED\"]", anchorsJson = anchors))
+                    else matching.filter { it.lifecycle == "ACTIVE" }.forEach { old ->
+                        val replacement = DraftReplacement(null, item.title, item.answer, null, "[\"LOCAL_STRUCTURED\"]", anchors)
+                        dao.updateDraft(old.copy(replacementJson = Json.encodeToString(DraftReplacement.serializer(), replacement)))
+                    }
+                }
+                dao.updateJob(current.copy(state = "REVIEW", totalChunks = 1, error = null, reviewRevision = current.reviewRevision + 1,
+                    diagnostics = (extraction.diagnostics + "本地识别 ${numbered.size} 道完整编号问答，本次未调用 API；保留人工修改。${if (oldChunks.isNotEmpty()) "旧调用费用仍保留在用量记录中。" else ""}").joinToString("\n")))
+            }
+        } catch (e: Throwable) { file.delete(); throw e }
     }
 
     private fun lines(chunk: ImportChunk): List<SourceLine> = Json.decodeFromString(File(pipeline.directory, chunk.textRef).readText())
@@ -106,7 +167,10 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
         val categories = if (mode == ImportMode.PROJECT) emptyList() else job.categoryCandidatesJson?.let { Json.decodeFromString<List<String>>(it) }
             ?: db.library().categories(BankKind.GENERAL_CATEGORY.name).map { it.name }
         val source = requireNotNull(dao.document(job.documentId))
-        val fingerprint = ImportParseProfile.fingerprint(mode, prefs.model, categories)
+        val newFingerprint = ImportParseProfile.fingerprint(mode, prefs.model, categories)
+        val previousFingerprint = ImportParseProfile.fingerprint(mode, prefs.model, categories, previousPipeline = true)
+        // Continue an existing saved plan with its original cache identity, and never re-run its successful blocks.
+        val fingerprint = if (job.configFingerprint == previousFingerprint) previousFingerprint else newFingerprint
         // Legacy general tasks kept only a fingerprint. Verify the old configuration before resuming, and leave successful chunks intact.
         val legacyFingerprint = sha256("extract1-clean1-chunk1-$PROMPT_VERSION-schema1-${prefs.model}-none-0-$MAX_OUTPUT-${categories.joinToString()}".toByteArray())
         val legacy = job.parseModel == null && mode == ImportMode.GENERAL && job.configFingerprint == legacyFingerprint
@@ -194,7 +258,8 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
         val existing = dao.drafts(jobId).toMutableList()
         for (item in result.items) {
             val sources = item.source.map { SourceResolver.resolve(it, texts) }
-            val warnings = item.warnings + result.warnings + listOfNotNull(
+            // Response-level warnings describe a block, not every question within it.
+            val warnings = item.warnings + listOfNotNull(
                 "NO_ANSWER".takeIf { item.answer.isNullOrBlank() }, "LOW_CONFIDENCE".takeIf { item.confidence == null || item.confidence < 0.7 },
                 "SOURCE_UNVERIFIED".takeIf { sources.isEmpty() || sources.any { !it.verified } }, "CROSS_CHUNK".takeIf { item.leftOpen || item.rightOpen })
             val category = if (project) null else requireNotNull(item.category) { "通用解析结果缺少分类" }
@@ -204,19 +269,21 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
                 anchorsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResolvedSource.serializer()), sources))
             val match = existing.firstOrNull { old ->
                 val oldSources = networkJson.decodeFromString<List<ResolvedSource>>(old.anchorsJson)
-                (old.edited || normalizeTitle(old.title) == normalizeTitle(draft.title)) && sources.any { s -> s.verified && oldSources.any { it.verified && it.startAnchor == s.startAnchor } }
+                old.lifecycle != "SUPERSEDED" && (DraftQuality.sameQuestion(old, draft) || (old.edited && sources.any { s -> s.verified && oldSources.any { it.verified && it.startAnchor == s.startAnchor } }))
             }
             if (match == null) { dao.insertDraft(draft); existing += draft }
             else if (match.edited && match.lifecycle == "ACTIVE") {
                 val replacement = DraftReplacement(draft.categorySuggestion, draft.title, draft.answer, draft.confidence, draft.warningsJson, draft.anchorsJson)
                 dao.updateDraft(match.copy(replacementJson = Json.encodeToString(DraftReplacement.serializer(), replacement)))
-            } else if (match.lifecycle == "ACTIVE" && !match.edited && (match.answer == draft.answer || (match.answer != null && draft.answer != null &&
-                (match.answer.contains(draft.answer) || draft.answer.contains(match.answer))))) {
-                val oldSources = Json.decodeFromString<List<ResolvedSource>>(match.anchorsJson)
-                val answer = listOfNotNull(match.answer, draft.answer).maxByOrNull { it.length }
-                dao.updateDraft(match.copy(answer = answer, anchorsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResolvedSource.serializer()), (oldSources + sources).distinct())))
             } else if (match.lifecycle == "ACTIVE" && !match.edited) {
-                dao.insertDraft(draft.copy(warningsJson = "[\"CROSS_CHUNK\",\"POSSIBLE_DUPLICATE\"]")); existing += draft
+                val oldSources = Json.decodeFromString<List<ResolvedSource>>(match.anchorsJson)
+                val preferred = DraftQuality.prefer(match, draft)
+                val combined = match.copy(title = if (match.title.length >= draft.title.length) match.title else draft.title,
+                    categorySuggestion = preferred.categorySuggestion, answer = preferred.answer,
+                    confidence = preferred.confidence, warningsJson = preferred.warningsJson,
+                    anchorsJson = Json.encodeToString(ListSerializer(ResolvedSource.serializer()), (oldSources + sources).distinct()))
+                dao.updateDraft(combined)
+                existing[existing.indexOfFirst { it.id == match.id }] = combined
             }
         }
         dao.updateChunk(chunk.copy(state = "SUCCESS", resultJson = json, lastError = null))

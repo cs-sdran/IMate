@@ -13,7 +13,7 @@ fun normalizeName(value: String): String = Normalizer.normalize(value, Normalize
 fun normalizeTitle(value: String): String = normalizeName(value)
     .replace(Regex("^\\d+[.、)]\\s*"), "").trimEnd('?', '？')
 fun duplicateTitleKey(title: String): String = normalizeName(title)
-    .replace(Regex("^\\d+(?:[、)]|\\.(?!\\d))\\s*"), "").trimEnd('?', '？').trimEnd()
+    .replace(Regex("^(?:q\\s*\\d{1,4}\\s+|\\d+(?:[、)]|\\.(?!\\d))\\s*)"), "").trimEnd('?', '？').trimEnd()
 fun sha256(value: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(value)
     .joinToString("") { "%02x".format(it) }
 fun titleHash(value: String): String = sha256(normalizeTitle(value).toByteArray())

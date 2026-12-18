@@ -122,7 +122,8 @@ class MainViewModel(app: Application, private val savedState: SavedStateHandle) 
             finally { importing.value = false; selectJob(selectedJob.value) }
         }
     }
-    fun stage(uri: Uri, mode: ImportMode = ImportMode.GENERAL, targetBankId: String? = null) = importOperation { selectJob(services.importer.stage(uri, mode, targetBankId)); message.value = "本地提取完成，请检查预算后开始解析" }
+    fun stage(uri: Uri, mode: ImportMode = ImportMode.GENERAL, targetBankId: String? = null) = importOperation { selectJob(services.importer.stage(uri, mode, targetBankId)); message.value = "本地提取完成，请检查导入结果" }
+    fun repairLocal(id: String) = importOperation { val count = services.importer.repairLocal(id); message.value = "本地重新整理 $count 道编号问答，未新增 API 调用" }
     fun parse(id: String, only: String? = null) = importOperation { services.importer.run(id, only) }
     fun pause() { importTask?.cancel() }
     fun cancel(id: String) = execute { importTask?.cancelAndJoin(); services.importer.cancel(id); message.value = "导入已取消" }

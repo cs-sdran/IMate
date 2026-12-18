@@ -2,9 +2,9 @@ package com.imate.recite.feature.review
 
 import com.imate.recite.core.data.remote.Evidence
 import com.imate.recite.core.domain.duplicateTitleKey
-import com.imate.recite.core.domain.normalizeTitle
 import com.imate.recite.feature.importer.SourceLine
 import kotlinx.serialization.Serializable
+import java.text.Normalizer
 
 @Serializable data class ResolvedSource(val startAnchor: String, val endAnchor: String, val locator: String,
     val rawExcerpt: String, val verified: Boolean)
@@ -19,7 +19,9 @@ object SourceResolver {
         val selected = lines.subList(start, end + 1)
         val clean = selected.joinToString("\n") { it.clean }
         val excerpt = selected.joinToString("\n") { it.raw }
-        val good = evidence.quote.isNotBlank() && clean.replace(Regex("\\s+"), " ").contains(evidence.quote.replace(Regex("\\s+"), " "))
+        fun comparable(text: String) = Normalizer.normalize(text, Normalizer.Form.NFKC).replace(Regex("[\\s\\p{Z}]+"), "")
+        val query = comparable(evidence.quote)
+        val good = query.isNotBlank() && comparable(clean).contains(query)
         return ResolvedSource(evidence.startAnchor, evidence.endAnchor, "${selected.first().location} — ${selected.last().location}", excerpt, good)
     }
 }
@@ -29,7 +31,7 @@ object DuplicateDetector {
     fun exactKey(title: String): String = duplicateTitleKey(title)
 
     fun similarity(a: String, b: String): Double {
-        val left = normalizeTitle(a); val right = normalizeTitle(b)
+        val left = exactKey(a); val right = exactKey(b)
         if (left == right) return 1.0
         if (left.length < 5 || right.length < 5) return 0.0
         val x = left.windowed(2).toSet(); val y = right.windowed(2).toSet()

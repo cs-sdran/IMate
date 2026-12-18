@@ -54,9 +54,10 @@ class ReviewRepository(private val db: AppDatabase) {
             val title = DuplicateDetector.exactKey(draft.title)
             title.isNotBlank() && (title in existingTitles || (draftCounts[title] ?: 0) > 1)
         }.map { it.id }.toSet()
+        val localIds = drafts.filter(DraftQuality::local).map { it.id }.toSet()
         val similar = drafts.filter { draft ->
             draft.id !in exact && (questions.any { DuplicateDetector.similarity(draft.title, it.title) >= 0.75 } ||
-                drafts.any { other -> other.id != draft.id && DuplicateDetector.similarity(other.title, draft.title) >= 0.75 })
+                drafts.any { other -> other.id != draft.id && !(draft.id in localIds && other.id in localIds) && DuplicateDetector.similarity(other.title, draft.title) >= 0.75 })
         }.map { it.id }.toSet()
         DuplicateReview(exact, similar)
     }
@@ -127,7 +128,8 @@ class ReviewRepository(private val db: AppDatabase) {
         val categories = library.categories(BankKind.GENERAL_CATEGORY.name).toMutableList()
         // Calculate the more conservative duplicate key from saved titles, including titles created by older versions.
         val knownQuestions = scopeQuestions(job).associate { it.id to (DuplicateDetector.exactKey(it.title) to it) }.toMutableMap()
-        for (draft in active) {
+        // Within one task, the complete copy wins before any shorter or unanswered duplicate is inserted.
+        for (draft in DraftQuality.bestFirst(active)) {
             require(draft.title.isNotBlank() && if (project == null) !draft.categorySuggestion.isNullOrBlank() else draft.categorySuggestion == null) { "草稿分类与导入模式不一致" }
             val decision = draft.duplicateDecisionJson?.let { Json.decodeFromString<DuplicateDecision>(it) } ?: decisions[draft.id] ?: DuplicateDecision(DuplicateAction.KEEP)
             if (decision.action == DuplicateAction.SKIP) {

@@ -13,8 +13,8 @@ android {
         applicationId = "com.imate.recite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.0-dev"
+        versionCode = 4
+        versionName = "0.2.1-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
