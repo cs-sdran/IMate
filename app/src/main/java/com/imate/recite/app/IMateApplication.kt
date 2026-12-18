@@ -3,6 +3,7 @@ package com.imate.recite.app
 import android.app.Application
 import androidx.room.Room
 import com.imate.recite.core.data.local.AppDatabase
+import com.imate.recite.core.data.local.MIGRATION_1_2
 import com.imate.recite.core.data.remote.DeepSeekClient
 import com.imate.recite.core.data.repository.LibraryRepository
 import com.imate.recite.core.data.secrets.KeystoreSecretStore
@@ -23,7 +24,7 @@ class IMateApplication : Application() {
 }
 
 class AppContainer(application: Application) {
-    private val database = Room.databaseBuilder(application, AppDatabase::class.java, "imate.db").build()
+    private val database = Room.databaseBuilder(application, AppDatabase::class.java, "imate.db").addMigrations(MIGRATION_1_2).build()
     val library = LibraryRepository(database)
     val study = StudyRepository(database)
     val settings = SettingsRepository(application)

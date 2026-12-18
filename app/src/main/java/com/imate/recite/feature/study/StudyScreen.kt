@@ -17,11 +17,18 @@ import com.imate.recite.core.ui.AnswerRenderer
 @Composable fun StudyScreen(vm: MainViewModel, onBack: () -> Unit, onRestart: () -> Unit) {
     val round by vm.round.collectAsStateWithLifecycle(); val question by vm.current.collectAsStateWithLifecycle(); val prefs by vm.preferences.collectAsStateWithLifecycle(); val busy by vm.busy.collectAsStateWithLifecycle()
     val session = round ?: return
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val currentId = session.currentId
     var visible by remember(session.id, currentId) { mutableStateOf(false) }; var expanded by remember(currentId) { mutableStateOf(false) }
     val item = question?.takeIf { it.id == currentId }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(when (session.scopeType) {
+            StudyScopeType.PROJECT_BANK -> projects.find { it.id == session.categoryId }?.name ?: "项目已删除"
+            StudyScopeType.GENERAL_CATEGORY -> categories.find { it.id == session.categoryId }?.name ?: "通用分类"
+            StudyScopeType.GENERAL_ALL -> "全部通用题"
+        }, style = MaterialTheme.typography.titleMedium)
         if (session.state != RoundState.ACTIVE) {
             Spacer(Modifier.weight(1f)); Text(if (session.state == RoundState.EMPTY) "没有可背诵题目" else "本轮背诵完成", style = MaterialTheme.typography.headlineMedium)
             Text("已看 ${session.visitedIds.size} 道 · 本轮已背熟 ${session.masteredIds.size} 道 · 剩余 ${session.activeIds.size} 道")

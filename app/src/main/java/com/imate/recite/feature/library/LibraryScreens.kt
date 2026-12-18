@@ -26,7 +26,7 @@ import com.imate.recite.core.ui.*
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("我的题库", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text("通用八股", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Text("$mastered / $total 道已背熟", style = MaterialTheme.typography.titleMedium)
                     LinearProgressIndicator(progress = { if (total == 0) 0f else mastered.toFloat() / total }, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -43,7 +43,7 @@ import com.imate.recite.core.ui.*
                 }
             }
         }
-        item { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("知识分类", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f)); TextButton({ onQuestions(null, null) }) { Text("全部题目") } } }
+        item { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("知识分类", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f)); TextButton({ onQuestions(null, null) }) { Text("全部通用题") } } }
         items(stats, key = { it.id }) { category ->
             Card(onClick = { onQuestions(category.id, null) }) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -55,12 +55,22 @@ import com.imate.recite.core.ui.*
     }
 }
 
-@Composable fun QuestionListScreen(vm: MainViewModel, onEdit: (String?) -> Unit) {
-    val filter by vm.filter.collectAsStateWithLifecycle(); val questions by vm.questions.collectAsStateWithLifecycle(); val categories by vm.categories.collectAsStateWithLifecycle()
+@Composable fun QuestionListScreen(vm: MainViewModel, onStudy: () -> Unit, onImport: () -> Unit, onEdit: (String?) -> Unit) {
+    val filter by vm.filter.collectAsStateWithLifecycle(); val results by vm.questions.collectAsStateWithLifecycle(); val categories by vm.categories.collectAsStateWithLifecycle()
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    val project = filter.kind == BankKind.PROJECT
+    val questions = if (project) results.filter { it.categoryId == filter.category }
+        else results.filter { question -> categories.any { it.id == question.categoryId } && (filter.category == null || question.categoryId == filter.category) }
     var selected by remember { mutableStateOf(setOf<String>()) }; var action by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(filter.keyword, { vm.filter.value = filter.copy(keyword = it, limit = 100); selected = emptySet() }, leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("搜索题目或答案") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        CategoryPicker(categories, filter.category, { vm.filter.value = filter.copy(category = it, limit = 100); selected = emptySet() }, all = true)
+        if (project) {
+            Text(projects.find { it.id == filter.category }?.name ?: "项目仓库", style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onStudy, Modifier.weight(1f), enabled = projects.any { it.id == filter.category }) { Text("开始背诵") }
+                OutlinedButton(onImport, Modifier.weight(1f), enabled = projects.any { it.id == filter.category }) { Text("导入文档") }
+            }
+        } else CategoryPicker(categories, filter.category, { vm.filter.value = filter.copy(category = it, limit = 100); selected = emptySet() }, all = true)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             (listOf<QuestionStatus?>(null) + QuestionStatus.entries).forEach { status -> FilterChip(filter.status == status, { vm.filter.value = filter.copy(status = status, limit = 100); selected = emptySet() }, label = { Text(status?.let { statusLabel(it.name) } ?: "全部") }) }
         }
@@ -70,13 +80,13 @@ import com.imate.recite.core.ui.*
             IconButton({ onEdit(null) }) { Icon(Icons.Outlined.Add, "新增") }
         }
         if (selected.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton({ action = "move" }) { Text("改分类") }; TextButton({ action = "reset" }) { Text("重置状态") }; TextButton({ action = "delete" }) { Text("删除") }
+            if (!project) TextButton({ action = "move" }) { Text("改分类") }; TextButton({ action = "reset" }) { Text("重置状态") }; TextButton({ action = "delete" }) { Text("删除") }
         }
         if (questions.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("没有符合条件的题目") }
         else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
             items(questions, key = { it.id }) { q -> Card(onClick = { onEdit(q.id) }) { Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(q.id in selected, { checked -> selected = if (checked) selected + q.id else selected - q.id })
-                Column(Modifier.weight(1f)) { Text(q.title, maxLines = 3, style = MaterialTheme.typography.titleMedium); Text("${statusLabel(q.status)}  ·  ${categories.find { it.id == q.categoryId }?.name.orEmpty()}${if (q.isFavorite) " · 重点" else ""}${if (q.isFuzzy) " · 模糊" else ""}", style = MaterialTheme.typography.bodySmall) }
+                Column(Modifier.weight(1f)) { Text(q.title, maxLines = 3, style = MaterialTheme.typography.titleMedium); Text("${statusLabel(q.status)}${if (!project) " · ${categories.find { it.id == q.categoryId }?.name.orEmpty()}" else ""}${if (q.isFavorite) " · 重点" else ""}${if (q.isFuzzy) " · 模糊" else ""}", style = MaterialTheme.typography.bodySmall) }
                 Icon(Icons.Outlined.ChevronRight, null)
             } } }
             if (questions.size >= filter.limit) item { TextButton({ vm.filter.value = filter.copy(limit = filter.limit + 100) }, Modifier.fillMaxWidth()) { Text("加载更多") } }
@@ -88,16 +98,17 @@ import com.imate.recite.core.ui.*
 
 @Composable fun QuestionEditor(vm: MainViewModel, done: () -> Unit) {
     val id by vm.selectedQuestion.collectAsStateWithLifecycle(); val question by vm.question.collectAsStateWithLifecycle(); val categories by vm.categories.collectAsStateWithLifecycle(); val sources by vm.questionSources.collectAsStateWithLifecycle()
+    val filter by vm.filter.collectAsStateWithLifecycle(); val projects by vm.projects.collectAsStateWithLifecycle()
     val existing = question?.takeIf { it.id == id }
     var title by rememberSaveable(id, existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
     var answer by rememberSaveable(id, existing?.id) { mutableStateOf(existing?.answer.orEmpty()) }
-    var category by rememberSaveable(id, existing?.id) { mutableStateOf(existing?.categoryId ?: OTHER_ID) }
+    var category by rememberSaveable(id, existing?.id, filter.category) { mutableStateOf(existing?.categoryId ?: filter.category ?: OTHER_ID) }
     var favorite by rememberSaveable(id, existing?.id) { mutableStateOf(existing?.isFavorite ?: false) }; var fuzzy by rememberSaveable(id, existing?.id) { mutableStateOf(existing?.isFuzzy ?: false) }
     var delete by remember { mutableStateOf(false) }
     if (id != null && existing == null) { CircularProgressIndicator(); return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if (existing == null) "新增题目" else statusLabel(existing.status), style = MaterialTheme.typography.titleLarge)
-        CategoryPicker(categories, category, { category = it ?: OTHER_ID })
+        if (filter.kind == BankKind.PROJECT) Text("项目仓库 · ${projects.find { it.id == filter.category }?.name.orEmpty()}") else CategoryPicker(categories, category, { category = it ?: OTHER_ID })
         OutlinedTextField(title, { title = it }, label = { Text("题目") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
         OutlinedTextField(answer, { answer = it }, label = { Text("答案（可留空）") }, modifier = Modifier.fillMaxWidth(), minLines = 6)
         Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(favorite, { favorite = it }); Text("重点 / 收藏"); Checkbox(fuzzy, { fuzzy = it }); Text("模糊") }
@@ -118,15 +129,17 @@ import com.imate.recite.core.ui.*
     merging?.let { c -> AlertDialog(onDismissRequest = { merging = null }, title = { Text("删除或合并 ${c.name}") }, text = { Column { Text("全部题目将移到目标分类，再删除此分类。默认迁至其他。"); CategoryPicker(categories.filter { it.id != c.id }, target, { target = it }) } }, confirmButton = { TextButton({ vm.mergeCategory(c.id, target ?: OTHER_ID) { merging = null } }) { Text("确认迁移") } }, dismissButton = { TextButton({ merging = null }) { Text("取消") } }) }
 }
 
-@Composable fun StudyStartScreen(vm: MainViewModel, done: () -> Unit) {
+@Composable fun StudyStartScreen(vm: MainViewModel, projectId: String?, done: () -> Unit) {
     val categories by vm.categories.collectAsStateWithLifecycle(); val round by vm.round.collectAsStateWithLifecycle(); val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val projects by vm.projects.collectAsStateWithLifecycle(); val kind = if (projectId == null) BankKind.GENERAL_CATEGORY else BankKind.PROJECT
     var category by rememberSaveable { mutableStateOf<String?>(null) }; var mode by rememberSaveable { mutableStateOf(prefs.studyMode) }
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("选择背诵范围", style = MaterialTheme.typography.headlineSmall)
-        CategoryPicker(categories, category, { category = it }, all = true)
+        if (projectId != null) Text(projects.find { it.id == projectId }?.name ?: "项目已删除", style = MaterialTheme.typography.titleLarge)
+        else CategoryPicker(categories, category, { category = it }, all = true, label = "通用分类")
         Text("队列顺序", style = MaterialTheme.typography.titleMedium)
         Row { FilterChip(mode == StudyMode.RANDOM, { mode = StudyMode.RANDOM }, { Text("随机") }); Spacer(Modifier.width(12.dp)); FilterChip(mode == StudyMode.ORDERED, { mode = StudyMode.ORDERED }, { Text("顺序") }) }
-        round?.let { Card { Column(Modifier.padding(16.dp)) { Text("上次会话 · 已看 ${it.visitedIds.size} 道"); OutlinedButton({ vm.resumeStudy(done) }, Modifier.fillMaxWidth()) { Text("继续上一轮") } } } }
-        Button({ vm.start(category, mode, done) }, Modifier.fillMaxWidth()) { Text("开始新一轮") }
+        round?.takeIf { it.bankKind == kind && (kind != BankKind.PROJECT || it.categoryId == projectId) }?.let { Card { Column(Modifier.padding(16.dp)) { Text("上次会话 · 已看 ${it.visitedIds.size} 道"); OutlinedButton({ vm.resumeStudy(done) }, Modifier.fillMaxWidth()) { Text("继续上一轮") } } } }
+        Button({ vm.start(projectId ?: category, mode, kind, done) }, Modifier.fillMaxWidth(), enabled = projectId == null || projects.any { it.id == projectId }) { Text("开始新一轮") }
     }
 }

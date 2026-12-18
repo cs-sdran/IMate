@@ -15,16 +15,29 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.imate.recite.app.MainViewModel
 import com.imate.recite.core.data.local.ParseDraft
+import com.imate.recite.core.domain.ImportMode
 import com.imate.recite.core.ui.ConfirmDialog
+import com.imate.recite.feature.library.ProjectPickerDialog
 import com.imate.recite.feature.review.*
 import kotlinx.serialization.json.Json
 
-@Composable fun ImportScreen(vm: MainViewModel, done: () -> Unit) {
+@Composable fun ImportScreen(vm: MainViewModel, preselectedProjectId: String? = null, done: () -> Unit) {
     val jobs by vm.jobs.collectAsStateWithLifecycle(); val selected by vm.selectedJob.collectAsStateWithLifecycle()
     val documents by vm.documents.collectAsStateWithLifecycle(); val duplicateReview by vm.duplicateReview.collectAsStateWithLifecycle()
-    val chunks by vm.chunks.collectAsStateWithLifecycle(); val drafts by vm.drafts.collectAsStateWithLifecycle(); val importing by vm.importing.collectAsStateWithLifecycle(); val quote by vm.quote.collectAsStateWithLifecycle()
+    val chunkResults by vm.chunks.collectAsStateWithLifecycle(); val draftResults by vm.drafts.collectAsStateWithLifecycle(); val importing by vm.importing.collectAsStateWithLifecycle(); val quote by vm.quote.collectAsStateWithLifecycle()
+    val chunks = chunkResults.filter { it.jobId == selected }; val drafts = draftResults.filter { it.jobId == selected }
     val prefs by vm.preferences.collectAsStateWithLifecycle(); val job = jobs.find { it.id == selected }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::stage) }
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    var pendingMode by rememberSaveable { mutableStateOf(ImportMode.GENERAL) }
+    var pendingTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectingProject by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.stage(uri, pendingMode, pendingTarget)
+    }
+    fun chooseFile(mode: ImportMode, target: String? = null) {
+        pendingMode = mode; pendingTarget = target
+        picker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword"))
+    }
     var parseRequest by remember { mutableStateOf<String?>(null) }; var confirming by remember { mutableStateOf(false) }; var cancel by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<ParseDraft?>(null) }; var editing by remember { mutableStateOf(false) }; var selectedDrafts by remember { mutableStateOf(setOf<String>()) }; var merging by remember { mutableStateOf(false) }; var splitting by remember { mutableStateOf<ParseDraft?>(null) }
     var filter by rememberSaveable { mutableStateOf("全部") }; var removeFiles by remember { mutableStateOf(false) }
@@ -32,7 +45,12 @@ import kotlinx.serialization.json.Json
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("PDF / DOCX", style = MaterialTheme.typography.headlineSmall); Text("本地提取文本，按块发送 DeepSeek；须经人工审核后才会入库。支持 50 MB、PDF 500 页以内的文本资料。")
-            Button({ picker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword")) }, Modifier.fillMaxWidth(), enabled = !importing && jobs.none { it.state !in listOf("CONFIRMED", "CANCELLED") }) { Text("选择文档") }
+            val canImport = !importing && jobs.none { it.state !in listOf("CONFIRMED", "CANCELLED") }
+            Button({ chooseFile(ImportMode.GENERAL) }, Modifier.fillMaxWidth(), enabled = canImport) { Text("导入通用八股 · 自动分类") }
+            Button({ selectingProject = true }, Modifier.fillMaxWidth(), enabled = canImport) { Text("导入项目八股 · 仅切题") }
+            preselectedProjectId?.let { id -> projects.find { it.id == id }?.let { project ->
+                OutlinedButton({ chooseFile(ImportMode.PROJECT, id) }, Modifier.fillMaxWidth(), enabled = canImport) { Text("导入至 ${project.name}") }
+            } }
         } } }
         if (importing) item { LinearProgressIndicator(Modifier.fillMaxWidth()); OutlinedButton(vm::pause, Modifier.fillMaxWidth()) { Text("暂停当前处理") } }
         if (jobs.isNotEmpty()) item {
@@ -41,7 +59,10 @@ import kotlinx.serialization.json.Json
             }
         }
         job?.let { entry ->
+            val projectMode = entry.importMode == ImportMode.PROJECT.name
+            val targetLabel = if (projectMode) projects.find { it.id == entry.targetBankId }?.name ?: entry.targetBankNameSnapshot ?: "项目已删除" else "通用八股"
             item { Text("${documents.find { it.id == entry.documentId }?.originalName.orEmpty()} · ${entry.state}  ·  ${chunks.count { it.state == "SUCCESS" }} / ${entry.totalChunks} 块", style = MaterialTheme.typography.titleMedium); entry.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }; if (entry.diagnostics.isNotBlank()) Text(entry.diagnostics); quote?.let { Text("剩余请求最大预估约 $${"%.4f".format(it)}，单文档预算 $${prefs.budget}") }
+                Text("将导入至：$targetLabel", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 if (entry.state in listOf("CONFIRMED", "CANCELLED") && documents.any { it.id == entry.documentId && it.privateFilePath != null }) TextButton({ removeFiles = true }) { Text("删除暂存文档") }
             }
             if (entry.state !in listOf("CONFIRMED", "CANCELLED")) item {
@@ -56,21 +77,23 @@ import kotlinx.serialization.json.Json
                 val visible = drafts.filter { draft -> when(filter) { "低置信" -> draft.confidence == null || draft.confidence < 0.7; "无答案" -> draft.answer.isNullOrBlank(); "来源异常" -> "SOURCE_UNVERIFIED" in draft.warningsJson; "跨块" -> "CROSS_CHUNK" in draft.warningsJson; "疑似重复" -> draft.id in duplicateReview.exactIds || draft.id in duplicateReview.similarIds; else -> true } }
                 items(visible, key = { it.id }) { draft -> Card { Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(draft.id in selectedDrafts, { value -> selectedDrafts = if (value) selectedDrafts + draft.id else selectedDrafts - draft.id }); Text(draft.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium) }
-                    Text("${draft.categorySuggestion} · 置信度 ${draft.confidence?.let { "%.2f".format(it) } ?: "未知"}"); Text(draft.warningsJson, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary); Text(draft.answer ?: "缺少答案", maxLines = 4)
+                    Text("${if (projectMode) "" else "${draft.categorySuggestion} · "}置信度 ${draft.confidence?.let { "%.2f".format(it) } ?: "未知"}"); Text(draft.warningsJson, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary); Text(draft.answer ?: "缺少答案", maxLines = 4)
                     if (draft.id in duplicateReview.exactIds) Text("重复题 · 自动保留一条", color = MaterialTheme.colorScheme.primary)
                     else if (draft.id in duplicateReview.similarIds) Text("相似题 · 可选审核", color = MaterialTheme.colorScheme.tertiary)
                     draft.duplicateDecisionJson?.let { Text("重复决策：${Json.decodeFromString<DuplicateDecision>(it).action}") }
-                    Row(Modifier.horizontalScroll(rememberScrollState())) { TextButton({ edit = draft; editing = true; vm.findDuplicates(draft.title) }) { Text("原文 / 编辑") }; TextButton({ splitting = draft }) { Text("拆分") }; TextButton({ vm.deleteDraft(entry.id, draft.id) }) { Text("删除") } }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) { TextButton({ edit = draft; editing = true; vm.findDuplicates(entry.id, draft.title) }) { Text("原文 / 编辑") }; TextButton({ splitting = draft }) { Text("拆分") }; TextButton({ vm.deleteDraft(entry.id, draft.id) }) { Text("删除") } }
                 } } }
-                item { Button({ confirming = true }, Modifier.fillMaxWidth(), enabled = drafts.isNotEmpty() && !importing) { Text("确认入库 ${drafts.size} 道") } }
+                item { Button({ confirming = true }, Modifier.fillMaxWidth(), enabled = drafts.isNotEmpty() && !importing) { Text("确认入库至 $targetLabel（${drafts.size} 道）") } }
             }
         }
     }
+    if (selectingProject) ProjectPickerDialog(vm, { selectingProject = false }) { id -> selectingProject = false; chooseFile(ImportMode.PROJECT, id) }
     if (parseRequest != null && job != null) ConfirmDialog("确认解析", "当前块的资料正文会发送至 DeepSeek，并按 API 计费。请确认资料允许传输。", { parseRequest = null }, { val request = parseRequest; parseRequest = null; vm.parse(job.id, request?.takeIf { it != "all" }) }, "确认解析")
     if (cancel && job != null) ConfirmDialog("取消导入", "取消后本任务不再继续，已有正式题库不会受影响。", { cancel = false }, { cancel = false; vm.cancel(job.id) })
     if (confirming && job != null) ConfirmDialog("确认入库", "将审核入库 ${drafts.size} 道草稿，重复题自动保留一条并合并来源。请确认缺答案、来源异常、空块及 ${chunks.count { it.state != "SUCCESS" }} 个未成功块的覆盖范围。", { confirming = false }, { vm.confirm(job, emptyMap()) { confirming = false; done() } }, "确认并备份")
     if (removeFiles && job != null) ConfirmDialog("删除暂存文件", "删除原文件和分块文本，已入库题目的原文摘录仍保留。", { removeFiles = false }, { removeFiles = false; vm.removeDocument(job.id) })
-    if (editing && job != null) DraftEditDialog(vm, edit, edit?.let { it.id in duplicateReview.exactIds } == true, { editing = false }, { category, title, answer -> vm.editDraft(job.id, edit?.id, category, title, answer) { editing = false } }, { decision -> edit?.let { vm.decideDuplicate(job.id, it.id, decision) } })
+    if (editing && job != null) DraftEditDialog(vm, job.id, edit, if (job.importMode == ImportMode.PROJECT.name) projects.find { it.id == job.targetBankId }?.name ?: job.targetBankNameSnapshot ?: "项目已删除" else null,
+        edit?.let { it.id in duplicateReview.exactIds } == true, { editing = false }, { category, title, answer -> vm.editDraft(job.id, edit?.id, category, title, answer) { editing = false } }, { decision -> edit?.let { vm.decideDuplicate(job.id, it.id, decision) } })
     if (merging && job != null) {
         val entries = drafts.filter { it.id in selectedDrafts }; var title by remember { mutableStateOf(entries.firstOrNull()?.title.orEmpty()) }; var answer by remember { mutableStateOf(entries.mapNotNull { it.answer }.distinct().joinToString("\n")) }
         AlertDialog(onDismissRequest = { merging = false }, title = { Text("合并草稿") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) { OutlinedTextField(title, { title = it }, label = { Text("保留题目") }); OutlinedTextField(answer, { answer = it }, label = { Text("保留答案") }) } }, confirmButton = { TextButton({ vm.mergeDrafts(job.id, selectedDrafts, title, answer) { merging = false; selectedDrafts = emptySet() } }) { Text("合并") } }, dismissButton = { TextButton({ merging = false }) { Text("取消") } })
@@ -81,11 +104,12 @@ import kotlinx.serialization.json.Json
     } }
 }
 
-@Composable private fun DraftEditDialog(vm: MainViewModel, draft: ParseDraft?, exactDuplicate: Boolean, dismiss: () -> Unit, save: (String, String, String?) -> Unit, decision: (DuplicateDecision) -> Unit) {
+@Composable private fun DraftEditDialog(vm: MainViewModel, jobId: String, draft: ParseDraft?, projectTarget: String?, exactDuplicate: Boolean, dismiss: () -> Unit, save: (String?, String, String?) -> Unit, decision: (DuplicateDecision) -> Unit) {
     var category by remember { mutableStateOf(draft?.categorySuggestion ?: "其他") }; var title by remember { mutableStateOf(draft?.title.orEmpty()) }; var answer by remember { mutableStateOf(draft?.answer.orEmpty()) }; val duplicates by vm.duplicateCandidates.collectAsStateWithLifecycle()
-    LaunchedEffect(title) { vm.findDuplicates(title) }
+    LaunchedEffect(title) { vm.findDuplicates(jobId, title) }
     AlertDialog(onDismissRequest = dismiss, title = { Text("草稿审核") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(category, { category = it }, label = { Text("分类") }); OutlinedTextField(title, { title = it }, label = { Text("题目") }); OutlinedTextField(answer, { answer = it }, label = { Text("答案，可留空") }, minLines = 3)
+        if (projectTarget == null) OutlinedTextField(category, { category = it }, label = { Text("分类") }) else Text("固定项目仓库：$projectTarget")
+        OutlinedTextField(title, { title = it }, label = { Text("题目") }); OutlinedTextField(answer, { answer = it }, label = { Text("答案，可留空") }, minLines = 3)
         draft?.let { old -> Json.decodeFromString<List<ResolvedSource>>(old.anchorsJson).forEach { source -> Text("${source.locator} · ${if (source.verified) "已核验" else "未核验"}", style = MaterialTheme.typography.titleSmall); Text(source.rawExcerpt) }; old.replacementJson?.let { raw ->
             val replacement = Json.decodeFromString<DraftReplacement>(raw)
             Text("重试结果", style = MaterialTheme.typography.titleSmall); Text("${replacement.title}\n${replacement.answer ?: "无答案"}")
@@ -93,5 +117,5 @@ import kotlinx.serialization.json.Json
         } }
         if (draft != null) { Text("重复处理", style = MaterialTheme.typography.titleSmall); if (exactDuplicate) Text("重复题自动保留已有题，并补充来源和缺失答案。") else Text("相似题可按需审核。")
             TextButton({ decision(DuplicateDecision(DuplicateAction.KEEP)) }) { Text("使用自动去重规则") }; TextButton({ decision(DuplicateDecision(DuplicateAction.SKIP)) }) { Text("跳过当前题") }; duplicates.forEach { q -> Text(q.title); Text(q.answer.orEmpty(), maxLines = 3); Row { TextButton({ decision(DuplicateDecision(DuplicateAction.MERGE_SOURCE, q.id)) }) { Text("合并来源") }; TextButton({ decision(DuplicateDecision(DuplicateAction.UPDATE, q.id)) }) { Text("更新已有") } } } }
-    } }, confirmButton = { TextButton({ save(category, title, answer) }, enabled = title.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(dismiss) { Text("关闭") } })
+    } }, confirmButton = { TextButton({ save(category.takeIf { projectTarget == null }, title, answer) }, enabled = title.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(dismiss) { Text("关闭") } })
 }

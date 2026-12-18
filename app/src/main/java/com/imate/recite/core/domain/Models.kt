@@ -12,6 +12,8 @@ fun normalizeName(value: String): String = Normalizer.normalize(value, Normalize
     .trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ROOT)
 fun normalizeTitle(value: String): String = normalizeName(value)
     .replace(Regex("^\\d+[.、)]\\s*"), "").trimEnd('?', '？')
+fun duplicateTitleKey(title: String): String = normalizeName(title)
+    .replace(Regex("^\\d+(?:[、)]|\\.(?!\\d))\\s*"), "").trimEnd('?', '？').trimEnd()
 fun sha256(value: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(value)
     .joinToString("") { "%02x".format(it) }
 fun titleHash(value: String): String = sha256(normalizeTitle(value).toByteArray())
@@ -20,6 +22,9 @@ fun titleHash(value: String): String = sha256(normalizeTitle(value).toByteArray(
 @Serializable enum class StudyMode { RANDOM, ORDERED }
 @Serializable enum class RoundState { ACTIVE, COMPLETED, EMPTY }
 @Serializable enum class ThemeMode { SYSTEM, LIGHT, DARK }
+@Serializable enum class BankKind { GENERAL_CATEGORY, PROJECT }
+@Serializable enum class ImportMode { GENERAL, PROJECT }
+@Serializable enum class StudyScopeType { GENERAL_ALL, GENERAL_CATEGORY, PROJECT_BANK }
 
 @Serializable data class Preferences(
     val theme: ThemeMode = ThemeMode.SYSTEM,
@@ -42,9 +47,12 @@ fun titleHash(value: String): String = sha256(normalizeTitle(value).toByteArray(
     val visitedIds: Set<String> = emptySet(),
     val masteredIds: Set<String> = emptySet(),
     val undo: UndoRecord? = null,
-    val state: RoundState = if (originalIds.isEmpty()) RoundState.EMPTY else RoundState.ACTIVE
+    val state: RoundState = if (originalIds.isEmpty()) RoundState.EMPTY else RoundState.ACTIVE,
+    val scopeType: StudyScopeType = if (categoryId == null) StudyScopeType.GENERAL_ALL else StudyScopeType.GENERAL_CATEGORY,
+    val scopeVersion: Int = 2
 ) {
     val currentId: String? get() = if (state == RoundState.ACTIVE) activeIds.getOrNull(cursor) else null
+    val bankKind: BankKind get() = if (scopeType == StudyScopeType.PROJECT_BANK) BankKind.PROJECT else BankKind.GENERAL_CATEGORY
 }
 
 sealed interface StudyAction {

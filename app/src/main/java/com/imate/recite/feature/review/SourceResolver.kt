@@ -1,14 +1,14 @@
 package com.imate.recite.feature.review
 
 import com.imate.recite.core.data.remote.Evidence
-import com.imate.recite.core.domain.normalizeName
+import com.imate.recite.core.domain.duplicateTitleKey
 import com.imate.recite.core.domain.normalizeTitle
 import com.imate.recite.feature.importer.SourceLine
 import kotlinx.serialization.Serializable
 
 @Serializable data class ResolvedSource(val startAnchor: String, val endAnchor: String, val locator: String,
     val rawExcerpt: String, val verified: Boolean)
-@Serializable data class DraftReplacement(val category: String, val title: String, val answer: String?, val confidence: Double?,
+@Serializable data class DraftReplacement(val category: String?, val title: String, val answer: String?, val confidence: Double?,
     val warningsJson: String, val anchorsJson: String)
 
 object SourceResolver {
@@ -26,8 +26,7 @@ object SourceResolver {
 
 object DuplicateDetector {
     // A decimal version at the start of a question is not a numbered list marker.
-    fun exactKey(title: String): String = normalizeName(title)
-        .replace(Regex("^\\d+(?:[、)]|\\.(?!\\d))\\s*"), "").trimEnd('?', '？').trimEnd()
+    fun exactKey(title: String): String = duplicateTitleKey(title)
 
     fun similarity(a: String, b: String): Double {
         val left = normalizeTitle(a); val right = normalizeTitle(b)

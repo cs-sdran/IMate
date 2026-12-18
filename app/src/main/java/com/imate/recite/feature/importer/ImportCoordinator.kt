@@ -33,12 +33,20 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
         }
     }
 
-    suspend fun stage(uri: Uri): String = withContext(Dispatchers.IO) { lock.withLock {
+    suspend fun stage(uri: Uri, mode: ImportMode = ImportMode.GENERAL, targetBankId: String? = null): String = withContext(Dispatchers.IO) { lock.withLock {
         check(dao.activeJobs().isEmpty()) { "请先完成或取消已有导入任务" }
+        db.library().requireImportTarget(mode, targetBankId)
         val source = pipeline.stage(uri)
-        val job = ImportJob(documentId = source.id)
-        try {
-            db.withTransaction { dao.insertDocument(source); dao.insertJob(job) }
+        val job = try {
+            val prefs = settings.preferences.first()
+            db.withTransaction {
+                val target = db.library().requireImportTarget(mode, targetBankId)
+                val candidates = if (mode == ImportMode.GENERAL) db.library().categories(BankKind.GENERAL_CATEGORY.name).map { it.name } else emptyList()
+                val task = ImportJob(documentId = source.id, importMode = mode.name, targetBankId = target?.id,
+                    targetBankNameSnapshot = target?.name, parseModel = prefs.model, categoryCandidatesJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), candidates),
+                    configFingerprint = ImportParseProfile.fingerprint(mode, prefs.model, candidates))
+                dao.insertDocument(source); dao.insertJob(task); task
+            }
         } catch (e: Throwable) { File(pipeline.directory, source.privateFilePath!!).delete(); throw e }
         prepare(job)
         job.id
@@ -46,6 +54,7 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
 
     private suspend fun prepare(job: ImportJob) {
         try {
+            db.library().requireImportTarget(job)
             dao.updateJob(job.copy(state = "PREPARING", error = null))
             val source = requireNotNull(dao.document(job.documentId))
             val extracted = TextCleaner.clean(pipeline.extract(source))
@@ -90,19 +99,27 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
         var job = requireNotNull(dao.job(id))
         require(job.state !in setOf("CONFIRMED", "CANCELLED")) { "任务已经结束" }
         if (dao.chunks(id).isEmpty()) { prepare(job); return@withLock }
-        val prefs = settings.preferences.first()
-        val categories = db.library().categories().map { it.name }
+        val mode = ImportMode.valueOf(job.importMode)
+        db.library().requireImportTarget(job)
+        val currentPrefs = settings.preferences.first()
+        val prefs = currentPrefs.copy(model = job.parseModel ?: currentPrefs.model)
+        val categories = if (mode == ImportMode.PROJECT) emptyList() else job.categoryCandidatesJson?.let { Json.decodeFromString<List<String>>(it) }
+            ?: db.library().categories(BankKind.GENERAL_CATEGORY.name).map { it.name }
         val source = requireNotNull(dao.document(job.documentId))
-        val fingerprint = sha256("extract1-clean1-chunk1-$PROMPT_VERSION-schema1-${prefs.model}-none-0-$MAX_OUTPUT-${categories.joinToString()}".toByteArray())
-        if (job.configFingerprint.isNotBlank() && job.configFingerprint != fingerprint && dao.chunks(id).any { it.state == "SUCCESS" })
-            error("模型或分类候选已变更，请取消后重新导入以保持解析配置一致")
-        job = job.copy(state = "RUNNING", configFingerprint = fingerprint, error = null)
+        val fingerprint = ImportParseProfile.fingerprint(mode, prefs.model, categories)
+        // Legacy general tasks kept only a fingerprint. Verify the old configuration before resuming, and leave successful chunks intact.
+        val legacyFingerprint = sha256("extract1-clean1-chunk1-$PROMPT_VERSION-schema1-${prefs.model}-none-0-$MAX_OUTPUT-${categories.joinToString()}".toByteArray())
+        val legacy = job.parseModel == null && mode == ImportMode.GENERAL && job.configFingerprint == legacyFingerprint
+        if (job.configFingerprint.isNotBlank() && job.configFingerprint != fingerprint && !legacy)
+            error("原任务解析配置已变更，请恢复原配置或新建导入任务")
+        job = job.copy(state = "RUNNING", configFingerprint = fingerprint, parseModel = prefs.model,
+            categoryCandidatesJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), categories), error = null)
         dao.updateJob(job)
         try {
             for (chunk in dao.chunks(id).filter { it.state != "SUCCESS" && (only == null || it.id == only) }) {
                 coroutineContext.ensureActive()
                 val texts = lines(chunk)
-                val key = sha256("${source.fileHash}-$fingerprint-${Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SourceLine.serializer()), texts)}".toByteArray())
+                val key = ImportParseProfile.cacheKey(source.fileHash, fingerprint, texts)
                 val cached = dao.cache(key)
                 if (cached != null) {
                     saveResult(job.id, chunk.copy(cacheKey = key), networkJson.decodeFromString(cached.resultJson), texts)
@@ -121,7 +138,7 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
                         attemptCount = chunk.attemptCount + retry + 1, lastError = null)
                     db.withTransaction { dao.insertUsage(attempt); dao.updateChunk(running) }
                     try {
-                        val output = client.parse(texts, categories, prefs)
+                        val output = client.parse(texts, categories, prefs, mode)
                         db.withTransaction {
                             finishUsage(attempt, output.usage, "SUCCESS", prefs)
                             saveResult(id, running, output.result, texts)
@@ -169,6 +186,9 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
     }
 
     private suspend fun saveResult(jobId: String, chunk: ImportChunk, result: ParseResult, texts: List<SourceLine>) = db.withTransaction {
+        val targetJob = requireNotNull(dao.job(jobId))
+        db.library().requireImportTarget(targetJob)
+        val project = targetJob.importMode == ImportMode.PROJECT.name
         val json = Json.encodeToString(ParseResult.serializer(), result)
         dao.insertCache(ParseCache(chunk.cacheKey, json))
         val existing = dao.drafts(jobId).toMutableList()
@@ -177,7 +197,8 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
             val warnings = item.warnings + result.warnings + listOfNotNull(
                 "NO_ANSWER".takeIf { item.answer.isNullOrBlank() }, "LOW_CONFIDENCE".takeIf { item.confidence == null || item.confidence < 0.7 },
                 "SOURCE_UNVERIFIED".takeIf { sources.isEmpty() || sources.any { !it.verified } }, "CROSS_CHUNK".takeIf { item.leftOpen || item.rightOpen })
-            val draft = ParseDraft(jobId = jobId, chunkId = chunk.id, categorySuggestion = item.category, title = item.title,
+            val category = if (project) null else requireNotNull(item.category) { "通用解析结果缺少分类" }
+            val draft = ParseDraft(jobId = jobId, chunkId = chunk.id, categorySuggestion = category, title = item.title,
                 answer = item.answer?.takeIf { it.isNotBlank() }, confidence = item.confidence,
                 warningsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), warnings.distinct()),
                 anchorsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResolvedSource.serializer()), sources))
@@ -219,7 +240,8 @@ class ImportCoordinator(private val db: AppDatabase, private val pipeline: Docum
 
     suspend fun splitChunk(id: String, chunkId: String) = withContext(Dispatchers.IO) { lock.withLock {
         db.withTransaction {
-            val job = requireNotNull(dao.job(id)); require(job.state in listOf("PARTIAL", "PAUSED", "INTERRUPTED"))
+            val job = requireNotNull(dao.job(id)); require(job.state in listOf("PARTIAL", "PAUSED", "INTERRUPTED", "WAITING_NETWORK", "PAUSED_BUDGET"))
+            db.library().requireImportTarget(job)
             val chunks = dao.chunks(id); val chunk = requireNotNull(chunks.find { it.id == chunkId })
             require(chunk.state != "SUCCESS")
             val texts = lines(chunk); require(texts.size > 1) { "该块已无法按段拆分，请人工审核或重新拆分文件" }

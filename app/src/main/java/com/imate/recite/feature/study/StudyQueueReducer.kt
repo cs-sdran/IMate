@@ -4,9 +4,12 @@ import com.imate.recite.core.domain.*
 import kotlin.random.Random
 
 object StudyQueueFactory {
-    fun create(sortedIds: List<String>, scope: String?, mode: StudyMode, random: Random = Random.Default): StudyRound {
+    fun create(sortedIds: List<String>, scope: String?, mode: StudyMode, random: Random = Random.Default,
+        kind: BankKind = BankKind.GENERAL_CATEGORY): StudyRound {
+        require(kind != BankKind.PROJECT || scope != null)
         val ids = if (mode == StudyMode.RANDOM) sortedIds.shuffled(random) else sortedIds
-        return present(StudyRound(categoryId = scope, mode = mode, originalIds = ids))
+        val scopeType = when { kind == BankKind.PROJECT -> StudyScopeType.PROJECT_BANK; scope != null -> StudyScopeType.GENERAL_CATEGORY; else -> StudyScopeType.GENERAL_ALL }
+        return present(StudyRound(categoryId = scope, mode = mode, originalIds = ids, scopeType = scopeType))
     }
 }
 

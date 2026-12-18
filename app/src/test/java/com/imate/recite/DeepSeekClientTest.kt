@@ -3,6 +3,7 @@ package com.imate.recite
 import com.imate.recite.core.data.remote.*
 import com.imate.recite.core.data.secrets.SecretStore
 import com.imate.recite.core.domain.Preferences
+import com.imate.recite.core.domain.ImportMode
 import com.imate.recite.feature.importer.SourceLine
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -46,6 +47,35 @@ class DeepSeekClientTest {
             assertEquals("Bearer mock-key", request.getHeader("Authorization"))
             assertTrue(request.body.readUtf8().contains("D1"))
             try { client.parse(lines, emptyList(), Preferences()); fail("Expected HTTP error") } catch (e: ApiException) { assertEquals(401, e.code) }
+        }
+    }
+
+    @Test fun projectProfileDoesNotClassifyAndCacheIsModeAware() = runBlocking {
+        val secret = object : SecretStore {
+            override fun save(key: String) = Unit
+            override fun get() = "mock-key"
+            override fun clear() = Unit
+            override fun configured() = true
+        }
+        val noCategory = """{"items":[{"title":"项目如何保证一致性？","answer":null,"confidence":0.9,"warnings":[],"source":[],"leftOpen":false,"rightOpen":false}],"warnings":[]}"""
+        val unexpected = noCategory.replace("\"title\":", "\"category\":{\"invalid\":1},\"title\":")
+        assertThrows(ApiException::class.java) { DeepSeekClient.decodeResponse(envelope(noCategory)) }
+        assertNull(DeepSeekClient.decodeResponse(envelope(noCategory), ImportMode.PROJECT).result.items.single().category)
+        val item = DeepSeekClient.decodeResponse(envelope(unexpected), ImportMode.PROJECT).result.items.single()
+        assertNull(item.category); assertTrue("UNEXPECTED_CATEGORY_IGNORED" in item.warnings)
+        val lines = listOf(SourceLine("D1", "段1", "项目面试资料"))
+        val model = "deepseek-flash"
+        val general = ImportParseProfile.fingerprint(ImportMode.GENERAL, model, listOf("Java"))
+        val project = ImportParseProfile.fingerprint(ImportMode.PROJECT, model, emptyList())
+        assertNotEquals(ImportParseProfile.cacheKey("hash", general, lines), ImportParseProfile.cacheKey("hash", project, lines))
+        assertEquals(project, ImportParseProfile.fingerprint(ImportMode.PROJECT, model, listOf("应被忽略的分类")))
+        assertNotEquals(general, ImportParseProfile.fingerprint(ImportMode.GENERAL, model, listOf("Redis")))
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody(envelope(noCategory)))
+            val client = DeepSeekClient(secret, endpoint = server.url("/chat/completions").toString())
+            client.parse(lines, listOf("不应发送此分类"), Preferences(), ImportMode.PROJECT)
+            val request = server.takeRequest().body.readUtf8()
+            assertFalse(request.contains("不应发送此分类")); assertFalse(request.contains("分类候选")); assertTrue(request.contains("D1"))
         }
     }
 }
