@@ -23,13 +23,13 @@
     <th>外观与 DeepSeek 配置</th>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/library.jpg" alt="通用题库、三状态统计与知识分类" width="240"></td>
-    <td><img src="docs/screenshots/project-bank.jpg" alt="项目专属题库与独立学习进度" width="240"></td>
-    <td><img src="docs/screenshots/settings.jpg" alt="外观设置、答案字号和本地加密 API Key" width="240"></td>
+    <td><img src="screenshots/library.jpg" alt="通用题库、三状态统计与知识分类" width="240"></td>
+    <td><img src="screenshots/project-bank.jpg" alt="项目专属题库与独立学习进度" width="240"></td>
+    <td><img src="screenshots/settings.jpg" alt="外观设置、答案字号和本地加密 API Key" width="240"></td>
   </tr>
 </table>
 
-<!-- 后续补充真实导入审核和背诵截图：docs/screenshots/import.jpg、docs/screenshots/quiz.jpg。 -->
+<!-- 后续补充真实导入审核和背诵截图：screenshots/import.jpg、screenshots/quiz.jpg。 -->
 
 ## 核心亮点
 
@@ -168,7 +168,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 python verify_migration.py
 ~~~
 
-当前仓库包含 JVM、MockWebServer、Room 迁移及设备端测试。阶段验收情况见 [测试矩阵](docs/test-matrix.md)、[v0.2 验收记录](docs/v0.2-acceptance.md) 和 [PDF 解析回归](docs/v0.2.1-pdf-regression.md)。
+当前仓库包含 JVM、MockWebServer、Room 迁移及设备端测试，可使用以上命令执行验证。
 
 ## 使用流程
 
@@ -281,7 +281,7 @@ IMate/
 │       │       └── settings/           # 外观、设置、备份恢复
 │       ├── test/                       # JVM 与 MockWebServer 测试
 │       └── androidTest/                # Room / 项目流程仪器测试
-├── docs/                               # 设计、验收与界面截图
+├── screenshots/                        # 真实应用界面截图
 ├── fixtures/                           # 合成测试资料及预期结果
 ├── gradle/                             # Wrapper 与版本目录
 ├── build.ps1                           # Windows 构建脚本
@@ -426,7 +426,7 @@ API 实际费用以 DeepSeek 服务商账单为准，应用中的估计结果用
 
 如果提交解析问题，建议附上脱敏后的资料片段、应用版本、操作步骤以及预期与实际结果。请勿公开 API Key、私人题库或未经授权的项目资料。
 
-这是业余维护的个人项目，维护节奏和响应时间会因个人安排而变化。实现设计及迭代记录可参考 [docs/](docs/)。
+这是业余维护的个人项目，维护节奏和响应时间会因个人安排而变化。
 
 ---
 

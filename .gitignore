@@ -24,6 +24,10 @@ imate-backup-*.json
 backups/
 exports/
 private/
+# Personal project planning and acceptance documents are kept locally.
+/docs/
+/Android八股文背诵App-MVP项目实施与验收手册 (8).md
+/Android八股文背诵App-系统设计文档.md
 *.pdf
 *.doc
 *.docx
