@@ -26,9 +26,12 @@ import kotlinx.serialization.json.Json
     val jobs by vm.jobs.collectAsStateWithLifecycle(); val selected by vm.selectedJob.collectAsStateWithLifecycle()
     val documents by vm.documents.collectAsStateWithLifecycle(); val duplicateReview by vm.duplicateReview.collectAsStateWithLifecycle()
     val chunkResults by vm.chunks.collectAsStateWithLifecycle(); val draftResults by vm.drafts.collectAsStateWithLifecycle(); val importing by vm.importing.collectAsStateWithLifecycle(); val quote by vm.quote.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
     val chunks = chunkResults.filter { it.jobId == selected }; val drafts = draftResults.filter { it.jobId == selected }
     val prefs by vm.preferences.collectAsStateWithLifecycle(); val job = jobs.find { it.id == selected }
     val projects by vm.projects.collectAsStateWithLifecycle()
+    val targetLabel = if (job?.importMode == ImportMode.PROJECT.name) projects.find { it.id == job.targetBankId }?.name ?: job.targetBankNameSnapshot ?: "项目已删除" else "通用八股"
+    val reviewable = job?.state in listOf("REVIEW", "PARTIAL", "PAUSED", "PAUSED_BUDGET", "INTERRUPTED", "WAITING_NETWORK")
     var pendingMode by rememberSaveable { mutableStateOf(ImportMode.GENERAL) }
     var pendingTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var selectingProject by remember { mutableStateOf(false) }
@@ -44,7 +47,17 @@ import kotlinx.serialization.json.Json
     var filter by rememberSaveable { mutableStateOf("全部") }; var removeFiles by remember { mutableStateOf(false) }
     var repairing by remember { mutableStateOf(false) }
     LaunchedEffect(jobs) { if (selected == null && jobs.isNotEmpty()) vm.selectJob(jobs.first().id) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize()) {
+    if (reviewable) {
+        Surface(tonalElevation = 2.dp) {
+            Button(
+                onClick = { confirming = true },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                enabled = drafts.isNotEmpty() && !importing && !busy
+            ) { Text("确认入库至 $targetLabel（${drafts.size} 道）") }
+        }
+    }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("PDF / DOCX", style = MaterialTheme.typography.headlineSmall); Text("本地提取文本，按块发送 DeepSeek；须经人工审核后才会入库。支持 50 MB、PDF 500 页以内的文本资料。")
             val canImport = !importing && jobs.none { it.state !in listOf("CONFIRMED", "CANCELLED") }
@@ -62,7 +75,6 @@ import kotlinx.serialization.json.Json
         }
         job?.let { entry ->
             val projectMode = entry.importMode == ImportMode.PROJECT.name
-            val targetLabel = if (projectMode) projects.find { it.id == entry.targetBankId }?.name ?: entry.targetBankNameSnapshot ?: "项目已删除" else "通用八股"
             item { Text("${documents.find { it.id == entry.documentId }?.originalName.orEmpty()} · ${entry.state}  ·  ${chunks.count { it.state == "SUCCESS" }} / ${entry.totalChunks} 块", style = MaterialTheme.typography.titleMedium); entry.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }; if (entry.diagnostics.isNotBlank()) Text(entry.diagnostics); quote?.let { Text("剩余请求最大预估约 $${"%.4f".format(it)}，单文档预算 $${prefs.budget}") }
                 Text("将导入至：$targetLabel", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 if (entry.state in listOf("CONFIRMED", "CANCELLED") && documents.any { it.id == entry.documentId && it.privateFilePath != null }) TextButton({ removeFiles = true }) { Text("删除暂存文档") }
@@ -76,7 +88,7 @@ import kotlinx.serialization.json.Json
                     OutlinedButton({ repairing = true }, Modifier.fillMaxWidth(), enabled = !importing && entry.state !in listOf("PREPARING", "RUNNING")) { Text("重新整理编号问答（本地）") }
             }
             items(chunks, key = { it.id }) { chunk -> Card { Column(Modifier.padding(12.dp)) { Text("块 ${chunk.ordinal + 1} · ${chunk.state} · 主范围 ${chunk.primaryStart + 1}–${chunk.primaryEnd}"); chunk.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }; val blockWarnings = chunk.resultJson?.let { raw -> runCatching { Json.decodeFromString<ParseResult>(raw).warnings }.getOrNull() }.orEmpty(); if (blockWarnings.isNotEmpty()) Text("块级提示：${blockWarnings.distinct().joinToString("；")}", style = MaterialTheme.typography.bodySmall); if (chunk.state in listOf("FAILED", "INTERRUPTED") && !importing && entry.state !in listOf("CONFIRMED", "CANCELLED")) Row { TextButton({ parseRequest = chunk.id }) { Text("单块重试") }; TextButton({ vm.splitChunk(entry.id, chunk.id) }) { Text("拆分块") } } } } }
-            if (entry.state in listOf("REVIEW", "PARTIAL", "PAUSED", "PAUSED_BUDGET", "INTERRUPTED", "WAITING_NETWORK")) {
+            if (reviewable) {
                 val filtered = listOf("全部", "低置信", "无答案", "来源异常", "跨块", "疑似重复").associateWith { choice -> drafts.filter { draft -> when(choice) { "低置信" -> !DraftQuality.local(draft) && (draft.confidence == null || draft.confidence < 0.7); "无答案" -> draft.answer.isNullOrBlank(); "来源异常" -> "SOURCE_UNVERIFIED" in DraftQuality.warnings(draft); "跨块" -> "CROSS_CHUNK" in DraftQuality.warnings(draft); "疑似重复" -> draft.id in duplicateReview.exactIds || draft.id in duplicateReview.similarIds; else -> true } } }
                 val visible = filtered[filter].orEmpty()
                 item { Row(verticalAlignment = Alignment.CenterVertically) { Text("待确认 · ${drafts.size} 道", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge); TextButton({ edit = null; editing = true }) { Text("新增") } }; Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { filtered.forEach { (f, entries) -> FilterChip(filter == f, { filter = f }, label = { Text("$f ${entries.size}") }) } }; if (filter != "全部") Text("当前筛选 ${visible.size} 道", style = MaterialTheme.typography.bodySmall); if (selectedDrafts.size >= 2) TextButton({ merging = true }) { Text("合并选中 ${selectedDrafts.size} 道") } }
@@ -91,9 +103,9 @@ import kotlinx.serialization.json.Json
                     draft.duplicateDecisionJson?.let { Text("重复决策：${Json.decodeFromString<DuplicateDecision>(it).action}") }
                     Row(Modifier.horizontalScroll(rememberScrollState())) { TextButton({ edit = draft; editing = true; vm.findDuplicates(entry.id, draft.title) }) { Text("原文 / 编辑") }; TextButton({ splitting = draft }) { Text("拆分") }; TextButton({ vm.deleteDraft(entry.id, draft.id) }) { Text("删除") } }
                 } } }
-                item { Button({ confirming = true }, Modifier.fillMaxWidth(), enabled = drafts.isNotEmpty() && !importing) { Text("确认入库至 $targetLabel（${drafts.size} 道）") } }
             }
         }
+    }
     }
     if (selectingProject) ProjectPickerDialog(vm, { selectingProject = false }) { id -> selectingProject = false; chooseFile(ImportMode.PROJECT, id) }
     if (repairing && job != null) ConfirmDialog("重新整理编号问答", "重新读取原 PDF 并按连续编号和题答排版提取。可识别时替换自动生成的草稿，保留手动编辑和正式题库，本次不调用 DeepSeek。", { repairing = false }, { repairing = false; vm.repairLocal(job.id) }, "本地重新整理")
