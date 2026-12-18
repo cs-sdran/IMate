@@ -1,0 +1,352 @@
+[
+  {
+    "file": "ordinary.pdf",
+    "page": 1,
+    "category": "Java",
+    "title": "What is polymorphism?",
+    "answer": "An interface or superclass reference can refer to different concrete implementations."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 1,
+    "category": "Java",
+    "title": "What is method overloading?",
+    "answer": "Methods share a name and differ in their parameter lists."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 1,
+    "category": "Java",
+    "title": "What does final mean on a variable?",
+    "answer": "The variable can be assigned only once."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 1,
+    "category": "Java",
+    "title": "What is a checked exception?",
+    "answer": "An exception that Java requires callers to catch or declare."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 1,
+    "category": "Java",
+    "title": "What is encapsulation?",
+    "answer": "Hide implementation details behind a public interface."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 1,
+    "category": "Java",
+    "title": "What is immutability?",
+    "answer": "An object's observable state cannot change after construction."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 2,
+    "category": "Java",
+    "title": "What does equals compare?",
+    "answer": "It compares equality according to the implementation of the method."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 2,
+    "category": "JVM",
+    "title": "What is the heap?",
+    "answer": "A memory region used for objects and arrays."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 2,
+    "category": "JVM",
+    "title": "What is a stack frame?",
+    "answer": "Storage for a method invocation, including local variables and the operand stack."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 2,
+    "category": "JVM",
+    "title": "What is garbage collection?",
+    "answer": "Automatic reclamation of memory that is no longer reachable."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 2,
+    "category": "JVM",
+    "title": "What is a class loader?",
+    "answer": "A component that loads classes into the JVM."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 2,
+    "category": "JVM",
+    "title": "What is bytecode?",
+    "answer": "An instruction representation executed by the JVM."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 3,
+    "category": "并发",
+    "title": "What is a race condition?",
+    "answer": "A result that depends on the timing of concurrent operations."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 3,
+    "category": "并发",
+    "title": "What is a deadlock?",
+    "answer": "A cycle of waiting in which the participants cannot proceed."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 3,
+    "category": "并发",
+    "title": "What is mutual exclusion?",
+    "answer": "Only one participant at a time can enter a protected critical section."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 3,
+    "category": "并发",
+    "title": "What is starvation?",
+    "answer": "An operation cannot obtain the resources needed to progress for an extended time."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 3,
+    "category": "并发",
+    "title": "What is atomicity?",
+    "answer": "An operation is observed as an indivisible unit."
+  },
+  {
+    "file": "ordinary.pdf",
+    "page": 3,
+    "category": "并发",
+    "title": "What is a semaphore?",
+    "answer": "A synchronization primitive managing a count of available permits."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is a primary key?",
+    "answer": "A constraint uniquely identifying each row and disallowing null key values."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is a foreign key?",
+    "answer": "A constraint checking a reference to a key in another or the same table."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is a transaction?",
+    "answer": "A group of operations with a defined commit or rollback boundary."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is a database index?",
+    "answer": "A data structure used to speed access to selected rows."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is a composite index?",
+    "answer": "An index formed over multiple columns."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is isolation?",
+    "answer": "The degree to which concurrent transactions are separated from each other."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "MySQL",
+    "title": "What is durability?",
+    "answer": "Committed changes persist according to the database's durability guarantees."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 1,
+    "category": "Redis",
+    "title": "What is a cache miss?",
+    "answer": "A requested value is absent from the cache."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "Redis",
+    "title": "What does TTL mean?",
+    "answer": "Time to live, the remaining lifetime of an expiring key."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "Redis",
+    "title": "What is cache eviction?",
+    "answer": "Removal of entries under a configured replacement policy."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "Redis",
+    "title": "What is a hash data structure?",
+    "answer": "A collection of field-value pairs."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "Redis",
+    "title": "What is a sorted set?",
+    "answer": "Unique members associated with scores and ordered by those scores."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "计算机网络",
+    "title": "What is TCP?",
+    "answer": "A reliable, ordered byte-stream transport protocol."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "计算机网络",
+    "title": "What is UDP?",
+    "answer": "A datagram transport protocol without built-in reliable delivery."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "计算机网络",
+    "title": "What is DNS?",
+    "answer": "A system for resolving domain names and other resource records."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 2,
+    "category": "计算机网络",
+    "title": "What is HTTP?",
+    "answer": "An application-layer request-response protocol."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 3,
+    "category": "计算机网络",
+    "title": "What is TLS?",
+    "answer": "A protocol providing protected communication over a network."
+  },
+  {
+    "file": "columns.pdf",
+    "page": 3,
+    "category": "计算机网络",
+    "title": "What is a port?",
+    "answer": "A transport-layer number used to identify an endpoint on a host."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 1,
+    "category": "操作系统",
+    "title": "What is a process?",
+    "answer": "An executing program with associated resources and address space."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 3,
+    "category": "操作系统",
+    "title": "What is a thread?",
+    "answer": "A schedulable execution sequence within a process."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 5,
+    "category": "操作系统",
+    "title": "What is virtual memory?",
+    "answer": "An abstraction mapping virtual addresses to physical memory or other backing."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 7,
+    "category": "操作系统",
+    "title": "What is a page fault?",
+    "answer": "An exception triggered when a memory access requires address translation handling."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 9,
+    "category": "数据结构与算法",
+    "title": "What is a stack?",
+    "answer": "A last-in-first-out collection."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 11,
+    "category": "数据结构与算法",
+    "title": "What is a queue?",
+    "answer": "A first-in-first-out collection."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 13,
+    "category": "数据结构与算法",
+    "title": "What is binary search?",
+    "answer": "Search a sorted range by repeatedly narrowing it using the midpoint."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 15,
+    "category": "数据结构与算法",
+    "title": "What is a hash table?",
+    "answer": "A map implementation using a hash function to locate entries."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 17,
+    "category": "数据结构与算法",
+    "title": "What is a tree?",
+    "answer": "A connected acyclic graph, often represented with parent-child links."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 19,
+    "category": "Spring",
+    "title": "What is dependency injection?",
+    "answer": "Providing an object's dependencies from outside that object."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 21,
+    "category": "Spring",
+    "title": "What is inversion of control?",
+    "answer": "A framework or container manages responsibilities normally controlled by application code."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 23,
+    "category": "Spring",
+    "title": "What is a bean?",
+    "answer": "An object managed by the Spring container."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 25,
+    "category": "消息队列",
+    "title": "What is a producer?",
+    "answer": "A component that publishes messages to a messaging system."
+  },
+  {
+    "file": "table-code.docx",
+    "paragraph": 27,
+    "category": "消息队列",
+    "title": "What is a consumer?",
+    "answer": "A component that receives messages from a messaging system."
+  }
+]
