@@ -1,0 +1,95 @@
+package com.imate.recite.feature.importer
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.imate.recite.app.MainViewModel
+import com.imate.recite.core.data.local.ParseDraft
+import com.imate.recite.core.ui.ConfirmDialog
+import com.imate.recite.feature.review.*
+import kotlinx.serialization.json.Json
+
+@Composable fun ImportScreen(vm: MainViewModel, done: () -> Unit) {
+    val jobs by vm.jobs.collectAsStateWithLifecycle(); val selected by vm.selectedJob.collectAsStateWithLifecycle()
+    val documents by vm.documents.collectAsStateWithLifecycle(); val duplicateIds by vm.duplicateIds.collectAsStateWithLifecycle()
+    val chunks by vm.chunks.collectAsStateWithLifecycle(); val drafts by vm.drafts.collectAsStateWithLifecycle(); val importing by vm.importing.collectAsStateWithLifecycle(); val quote by vm.quote.collectAsStateWithLifecycle()
+    val prefs by vm.preferences.collectAsStateWithLifecycle(); val job = jobs.find { it.id == selected }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::stage) }
+    var parseRequest by remember { mutableStateOf<String?>(null) }; var confirming by remember { mutableStateOf(false) }; var cancel by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf<ParseDraft?>(null) }; var editing by remember { mutableStateOf(false) }; var selectedDrafts by remember { mutableStateOf(setOf<String>()) }; var merging by remember { mutableStateOf(false) }; var splitting by remember { mutableStateOf<ParseDraft?>(null) }
+    var filter by rememberSaveable { mutableStateOf("全部") }; var removeFiles by remember { mutableStateOf(false) }
+    LaunchedEffect(jobs) { if (selected == null && jobs.isNotEmpty()) vm.selectJob(jobs.first().id) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("PDF / DOCX", style = MaterialTheme.typography.headlineSmall); Text("本地提取文本，按块发送 DeepSeek；须经人工审核后才会入库。支持 50 MB、PDF 500 页以内的文本资料。")
+            Button({ picker.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword")) }, Modifier.fillMaxWidth(), enabled = !importing && jobs.none { it.state !in listOf("CONFIRMED", "CANCELLED") }) { Text("选择文档") }
+        } } }
+        if (importing) item { LinearProgressIndicator(Modifier.fillMaxWidth()); OutlinedButton(vm::pause, Modifier.fillMaxWidth()) { Text("暂停当前处理") } }
+        if (jobs.isNotEmpty()) item {
+            Text("导入记录", style = MaterialTheme.typography.titleLarge); Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                jobs.forEach { entry -> FilterChip(selected == entry.id, { vm.selectJob(entry.id); selectedDrafts = emptySet() }, label = { Text(documents.find { it.id == entry.documentId }?.originalName ?: entry.state) }) }
+            }
+        }
+        job?.let { entry ->
+            item { Text("${documents.find { it.id == entry.documentId }?.originalName.orEmpty()} · ${entry.state}  ·  ${chunks.count { it.state == "SUCCESS" }} / ${entry.totalChunks} 块", style = MaterialTheme.typography.titleMedium); entry.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }; if (entry.diagnostics.isNotBlank()) Text(entry.diagnostics); quote?.let { Text("剩余请求最大预估约 $${"%.4f".format(it)}，单文档预算 $${prefs.budget}") }
+                if (entry.state in listOf("CONFIRMED", "CANCELLED") && documents.any { it.id == entry.documentId && it.privateFilePath != null }) TextButton({ removeFiles = true }) { Text("删除暂存文档") }
+            }
+            if (entry.state !in listOf("CONFIRMED", "CANCELLED")) item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ parseRequest = "all" }, enabled = !importing && entry.state != "REVIEW") { Text(if (chunks.isEmpty()) "重新提取" else "开始 / 继续解析") }
+                    OutlinedButton({ cancel = true }, enabled = !importing) { Text("取消任务") }
+                }
+            }
+            items(chunks, key = { it.id }) { chunk -> Card { Column(Modifier.padding(12.dp)) { Text("块 ${chunk.ordinal + 1} · ${chunk.state} · 主范围 ${chunk.primaryStart + 1}–${chunk.primaryEnd}"); chunk.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }; if (chunk.state in listOf("FAILED", "INTERRUPTED") && !importing && entry.state !in listOf("CONFIRMED", "CANCELLED")) Row { TextButton({ parseRequest = chunk.id }) { Text("单块重试") }; TextButton({ vm.splitChunk(entry.id, chunk.id) }) { Text("拆分块") } } } } }
+            if (entry.state in listOf("REVIEW", "PARTIAL", "PAUSED", "PAUSED_BUDGET", "INTERRUPTED", "WAITING_NETWORK")) {
+                item { Row(verticalAlignment = Alignment.CenterVertically) { Text("待确认 · ${drafts.size} 道", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge); TextButton({ edit = null; editing = true }) { Text("新增") } }; Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("全部", "低置信", "无答案", "来源异常", "跨块", "疑似重复").forEach { f -> FilterChip(filter == f, { filter = f }, label = { Text(f) }) } }; if (selectedDrafts.size >= 2) TextButton({ merging = true }) { Text("合并选中 ${selectedDrafts.size} 道") } }
+                val visible = drafts.filter { draft -> when(filter) { "低置信" -> draft.confidence == null || draft.confidence < 0.7; "无答案" -> draft.answer.isNullOrBlank(); "来源异常" -> "SOURCE_UNVERIFIED" in draft.warningsJson; "跨块" -> "CROSS_CHUNK" in draft.warningsJson; "疑似重复" -> draft.id in duplicateIds; else -> true } }
+                items(visible, key = { it.id }) { draft -> Card { Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(draft.id in selectedDrafts, { value -> selectedDrafts = if (value) selectedDrafts + draft.id else selectedDrafts - draft.id }); Text(draft.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium) }
+                    Text("${draft.categorySuggestion} · 置信度 ${draft.confidence?.let { "%.2f".format(it) } ?: "未知"}"); Text(draft.warningsJson, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary); Text(draft.answer ?: "缺少答案", maxLines = 4)
+                    if (draft.id in duplicateIds) Text("疑似重复 · ${if (draft.duplicateDecisionJson == null) "待决定" else "已决定"}", color = MaterialTheme.colorScheme.error)
+                    draft.duplicateDecisionJson?.let { Text("重复决策：${Json.decodeFromString<DuplicateDecision>(it).action}") }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) { TextButton({ edit = draft; editing = true; vm.findDuplicates(draft.title) }) { Text("原文 / 编辑") }; TextButton({ splitting = draft }) { Text("拆分") }; TextButton({ vm.deleteDraft(entry.id, draft.id) }) { Text("删除") } }
+                } } }
+                item { Button({ confirming = true }, Modifier.fillMaxWidth(), enabled = drafts.isNotEmpty() && !importing) { Text("确认入库 ${drafts.size} 道") } }
+            }
+        }
+    }
+    if (parseRequest != null && job != null) ConfirmDialog("确认解析", "当前块的资料正文会发送至 DeepSeek，并按 API 计费。请确认资料允许传输。", { parseRequest = null }, { val request = parseRequest; parseRequest = null; vm.parse(job.id, request?.takeIf { it != "all" }) }, "确认解析")
+    if (cancel && job != null) ConfirmDialog("取消导入", "取消后本任务不再继续，已有正式题库不会受影响。", { cancel = false }, { cancel = false; vm.cancel(job.id) })
+    if (confirming && job != null) ConfirmDialog("确认入库", "将保存 ${drafts.size} 道草稿。请确认缺答案、来源异常、空块及 ${chunks.count { it.state != "SUCCESS" }} 个未成功块的覆盖范围；保留或跳过由当前审核决定。", { confirming = false }, { vm.confirm(job, emptyMap()) { confirming = false; done() } }, "确认并备份")
+    if (removeFiles && job != null) ConfirmDialog("删除暂存文件", "删除原文件和分块文本，已入库题目的原文摘录仍保留。", { removeFiles = false }, { removeFiles = false; vm.removeDocument(job.id) })
+    if (editing && job != null) DraftEditDialog(vm, edit, { editing = false }, { category, title, answer -> vm.editDraft(job.id, edit?.id, category, title, answer) { editing = false } }, { decision -> edit?.let { vm.decideDuplicate(job.id, it.id, decision) } })
+    if (merging && job != null) {
+        val entries = drafts.filter { it.id in selectedDrafts }; var title by remember { mutableStateOf(entries.firstOrNull()?.title.orEmpty()) }; var answer by remember { mutableStateOf(entries.mapNotNull { it.answer }.distinct().joinToString("\n")) }
+        AlertDialog(onDismissRequest = { merging = false }, title = { Text("合并草稿") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) { OutlinedTextField(title, { title = it }, label = { Text("保留题目") }); OutlinedTextField(answer, { answer = it }, label = { Text("保留答案") }) } }, confirmButton = { TextButton({ vm.mergeDrafts(job.id, selectedDrafts, title, answer) { merging = false; selectedDrafts = emptySet() } }) { Text("合并") } }, dismissButton = { TextButton({ merging = false }) { Text("取消") } })
+    }
+    splitting?.let { draft -> if (job != null) {
+        var firstTitle by remember { mutableStateOf(draft.title) }; var firstAnswer by remember { mutableStateOf(draft.answer.orEmpty()) }; var title by remember { mutableStateOf("") }; var answer by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { splitting = null }, title = { Text("拆分草稿") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) { OutlinedTextField(firstTitle, { firstTitle = it }, label = { Text("第一题") }); OutlinedTextField(firstAnswer, { firstAnswer = it }, label = { Text("第一题答案") }); OutlinedTextField(title, { title = it }, label = { Text("第二题") }); OutlinedTextField(answer, { answer = it }, label = { Text("第二题答案") }) } }, confirmButton = { TextButton({ vm.splitDraft(job.id, draft.id, firstTitle, firstAnswer, title, answer) { splitting = null } }, enabled = title.isNotBlank() && firstTitle.isNotBlank()) { Text("拆分") } }, dismissButton = { TextButton({ splitting = null }) { Text("取消") } })
+    } }
+}
+
+@Composable private fun DraftEditDialog(vm: MainViewModel, draft: ParseDraft?, dismiss: () -> Unit, save: (String, String, String?) -> Unit, decision: (DuplicateDecision) -> Unit) {
+    var category by remember { mutableStateOf(draft?.categorySuggestion ?: "其他") }; var title by remember { mutableStateOf(draft?.title.orEmpty()) }; var answer by remember { mutableStateOf(draft?.answer.orEmpty()) }; val duplicates by vm.duplicateCandidates.collectAsStateWithLifecycle()
+    LaunchedEffect(title) { vm.findDuplicates(title) }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("草稿审核") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(category, { category = it }, label = { Text("分类") }); OutlinedTextField(title, { title = it }, label = { Text("题目") }); OutlinedTextField(answer, { answer = it }, label = { Text("答案，可留空") }, minLines = 3)
+        draft?.let { old -> Json.decodeFromString<List<ResolvedSource>>(old.anchorsJson).forEach { source -> Text("${source.locator} · ${if (source.verified) "已核验" else "未核验"}", style = MaterialTheme.typography.titleSmall); Text(source.rawExcerpt) }; old.replacementJson?.let { raw ->
+            val replacement = Json.decodeFromString<DraftReplacement>(raw)
+            Text("重试结果", style = MaterialTheme.typography.titleSmall); Text("${replacement.title}\n${replacement.answer ?: "无答案"}")
+            TextButton({ vm.acceptReplacement(old.jobId, old.id, dismiss) }) { Text("采用重试结果") }
+        } }
+        if (draft != null) { Text("重复处理", style = MaterialTheme.typography.titleSmall); TextButton({ decision(DuplicateDecision(DuplicateAction.KEEP)) }) { Text("保留为新题") }; TextButton({ decision(DuplicateDecision(DuplicateAction.SKIP)) }) { Text("跳过当前题") }; duplicates.forEach { q -> Text(q.title); Text(q.answer.orEmpty(), maxLines = 3); Row { TextButton({ decision(DuplicateDecision(DuplicateAction.MERGE_SOURCE, q.id)) }) { Text("合并来源") }; TextButton({ decision(DuplicateDecision(DuplicateAction.UPDATE, q.id)) }) { Text("更新已有") } } } }
+    } }, confirmButton = { TextButton({ save(category, title, answer) }, enabled = title.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(dismiss) { Text("关闭") } })
+}

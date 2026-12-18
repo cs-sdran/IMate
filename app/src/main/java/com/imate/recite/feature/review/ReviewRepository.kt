@@ -1,0 +1,126 @@
+package com.imate.recite.feature.review
+
+import androidx.room.withTransaction
+import com.imate.recite.core.data.local.*
+import com.imate.recite.core.domain.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.Serializable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Serializable enum class DuplicateAction { KEEP, SKIP, MERGE_SOURCE, UPDATE }
+@Serializable data class DuplicateDecision(val action: DuplicateAction, val targetId: String? = null)
+data class CommitSummary(val added: Int, val updated: Int, val skipped: Int)
+
+class ReviewRepository(private val db: AppDatabase) {
+    private val dao = db.imports()
+    private val library = db.library()
+    fun drafts(id: String) = dao.observeDrafts(id)
+    private suspend fun editable(id: String): ImportJob {
+        val job = requireNotNull(dao.job(id))
+        require(job.state in listOf("REVIEW", "PARTIAL", "PAUSED", "PAUSED_BUDGET", "INTERRUPTED", "WAITING_NETWORK")) { "请先暂停解析或等待解析结束" }
+        return job
+    }
+    private suspend fun bump(job: ImportJob) = dao.updateJob(job.copy(reviewRevision = job.reviewRevision + 1, updatedAt = now()))
+
+    suspend fun duplicates(title: String): List<Question> = withContext(Dispatchers.Default) { library.questions().filter { DuplicateDetector.similarity(title, it.title) >= 0.75 }.take(20) }
+    suspend fun duplicateIds(drafts: List<ParseDraft>): Set<String> = withContext(Dispatchers.Default) {
+        val questions = library.questions()
+        drafts.filter { draft -> questions.any { DuplicateDetector.similarity(draft.title, it.title) >= 0.75 } ||
+            drafts.any { other -> other.id != draft.id && DuplicateDetector.similarity(other.title, draft.title) >= 0.75 } }.map { it.id }.toSet()
+    }
+
+    suspend fun decide(jobId: String, id: String, decision: DuplicateDecision) = db.withTransaction {
+        val job = editable(jobId); val draft = requireNotNull(dao.draft(id)); require(draft.jobId == jobId && draft.lifecycle == "ACTIVE")
+        if (decision.action in listOf(DuplicateAction.MERGE_SOURCE, DuplicateAction.UPDATE)) require(library.question(requireNotNull(decision.targetId)) != null) { "目标题目不存在" }
+        dao.updateDraft(draft.copy(duplicateDecisionJson = Json.encodeToString(DuplicateDecision.serializer(), decision), revision = draft.revision + 1)); bump(job)
+    }
+
+    suspend fun acceptReplacement(jobId: String, id: String) = db.withTransaction {
+        val job = editable(jobId); val draft = requireNotNull(dao.draft(id)); require(draft.jobId == jobId && draft.lifecycle == "ACTIVE")
+        val replacement = Json.decodeFromString<DraftReplacement>(requireNotNull(draft.replacementJson))
+        dao.updateDraft(draft.copy(categorySuggestion = replacement.category, title = replacement.title, answer = replacement.answer,
+            confidence = replacement.confidence, warningsJson = replacement.warningsJson, anchorsJson = replacement.anchorsJson,
+            edited = true, replacementJson = null, duplicateDecisionJson = null, revision = draft.revision + 1)); bump(job)
+    }
+
+    suspend fun edit(jobId: String, id: String?, category: String, title: String, answer: String?) = db.withTransaction {
+        val job = editable(jobId)
+        require(title.isNotBlank() && title.length <= 20_000 && category.isNotBlank() && category.length <= 100 && (answer?.length ?: 0) <= 200_000) { "题目或分类无效，或文本超限" }
+        if (id == null) dao.insertDraft(ParseDraft(jobId = jobId, chunkId = null, categorySuggestion = category.trim(),
+            title = title.trim(), answer = answer?.takeIf { it.isNotBlank() }, confidence = null, warningsJson = "[\"MANUAL\"]", anchorsJson = "[]", edited = true))
+        else {
+            val draft = requireNotNull(dao.draft(id)); require(draft.jobId == jobId && draft.lifecycle == "ACTIVE")
+            dao.updateDraft(draft.copy(categorySuggestion = category.trim(), title = title.trim(), answer = answer?.takeIf { it.isNotBlank() }, edited = true,
+                duplicateDecisionJson = draft.duplicateDecisionJson.takeIf { draft.title == title.trim() }, revision = draft.revision + 1))
+        }
+        bump(job)
+    }
+
+    suspend fun delete(jobId: String, id: String) = db.withTransaction {
+        val job = editable(jobId); val draft = requireNotNull(dao.draft(id)); require(draft.jobId == jobId && draft.lifecycle == "ACTIVE")
+        dao.updateDraft(draft.copy(lifecycle = "DELETED", edited = true, revision = draft.revision + 1)); bump(job)
+    }
+
+    suspend fun merge(jobId: String, ids: Set<String>, title: String, answer: String?) = db.withTransaction {
+        val job = editable(jobId); require(ids.size >= 2 && title.isNotBlank())
+        val entries = dao.drafts(jobId).filter { it.id in ids && it.lifecycle == "ACTIVE" }; require(entries.size == ids.size)
+        val sources = entries.flatMap { Json.decodeFromString<List<ResolvedSource>>(it.anchorsJson) }.distinct()
+        val first = entries.first()
+        dao.updateDraft(first.copy(title = title, answer = answer, anchorsJson = Json.encodeToString(ListSerializer(ResolvedSource.serializer()), sources), edited = true, revision = first.revision + 1))
+        entries.drop(1).forEach { dao.updateDraft(it.copy(lifecycle = "MERGED", edited = true, revision = it.revision + 1)) }
+        bump(job)
+    }
+
+    suspend fun split(jobId: String, id: String, firstTitle: String, firstAnswer: String?, secondTitle: String, secondAnswer: String?) = db.withTransaction {
+        val job = editable(jobId); require(firstTitle.isNotBlank() && secondTitle.isNotBlank())
+        val old = requireNotNull(dao.draft(id)); require(old.jobId == jobId && old.lifecycle == "ACTIVE")
+        val sources = Json.decodeFromString<List<ResolvedSource>>(old.anchorsJson).map { it.copy(verified = false) }
+        val anchors = Json.encodeToString(ListSerializer(ResolvedSource.serializer()), sources)
+        dao.updateDraft(old.copy(title = firstTitle, answer = firstAnswer, anchorsJson = anchors, edited = true, revision = old.revision + 1))
+        dao.insertDraft(old.copy(id = newId(), title = secondTitle, answer = secondAnswer, anchorsJson = anchors, edited = true, revision = 0)); bump(job)
+    }
+
+    suspend fun confirm(jobId: String, expectedRevision: Long, decisions: Map<String, DuplicateDecision>, acknowledgeWarnings: Boolean): CommitSummary = db.withTransaction {
+        val job = requireNotNull(dao.job(jobId))
+        if (job.state == "CONFIRMED") return@withTransaction CommitSummary(0, 0, 0)
+        editable(jobId)
+        require(job.reviewRevision == expectedRevision) { "草稿已更新，请重新检查" }
+        require(acknowledgeWarnings) { "请确认缺答案、未验证来源和覆盖情况" }
+        val document = requireNotNull(dao.document(job.documentId))
+        val active = dao.drafts(jobId).filter { it.lifecycle == "ACTIVE" }
+        require(active.isNotEmpty()) { "没有可确认题目" }
+        val possibleDuplicates = duplicateIds(active)
+        require(active.all { it.id !in possibleDuplicates || it.duplicateDecisionJson != null || decisions.containsKey(it.id) }) { "请逐项选择疑似重复题目的处理方式" }
+        var added = 0; var updated = 0; var skipped = 0
+        val categories = library.categories().toMutableList()
+        for (draft in active) {
+            require(draft.title.isNotBlank() && draft.categorySuggestion.isNotBlank())
+            val decision = draft.duplicateDecisionJson?.let { Json.decodeFromString<DuplicateDecision>(it) } ?: decisions[draft.id] ?: DuplicateDecision(DuplicateAction.KEEP)
+            if (decision.action == DuplicateAction.SKIP) {
+                dao.updateDraft(draft.copy(lifecycle = "SKIPPED")); skipped++; continue
+            }
+            val category = categories.find { it.normalizedName == normalizeName(draft.categorySuggestion) } ?: Category(name = draft.categorySuggestion.trim(), sortOrder = categories.size).also {
+                library.insertCategory(it); categories += it
+            }
+            val question = when (decision.action) {
+                DuplicateAction.KEEP -> Question(categoryId = category.id, title = draft.title, answer = draft.answer).also { library.insertQuestion(it); added++ }
+                DuplicateAction.MERGE_SOURCE -> requireNotNull(library.question(requireNotNull(decision.targetId))).also { updated++ }
+                DuplicateAction.UPDATE -> requireNotNull(library.question(requireNotNull(decision.targetId))).let {
+                    val value = it.copy(title = draft.title, answer = draft.answer, normalizedTitleHash = titleHash(draft.title), updatedAt = now()); library.updateQuestion(value); updated++; value
+                }
+                DuplicateAction.SKIP -> error("已跳过")
+            }
+            Json.decodeFromString<List<ResolvedSource>>(draft.anchorsJson).forEach { evidence ->
+                val entry = QuestionSource(questionId = question.id, documentId = document.id, sourceNameSnapshot = document.originalName,
+                    sourceHash = document.fileHash, locator = evidence.locator, rawExcerpt = evidence.rawExcerpt, anchorVerified = evidence.verified)
+                if (library.sources(question.id).none { it.sourceHash == entry.sourceHash && it.locator == entry.locator && it.rawExcerpt == entry.rawExcerpt }) library.insertSource(entry)
+            }
+            dao.updateDraft(draft.copy(lifecycle = "COMMITTED", committedQuestionId = question.id))
+        }
+        dao.updateJob(job.copy(state = "CONFIRMED", committedAt = now(), reviewRevision = job.reviewRevision + 1))
+        CommitSummary(added, updated, skipped)
+    }
+}

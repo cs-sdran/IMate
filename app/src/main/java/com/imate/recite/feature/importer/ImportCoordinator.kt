@@ -1,0 +1,239 @@
+package com.imate.recite.feature.importer
+
+import android.net.Uri
+import androidx.room.withTransaction
+import com.imate.recite.core.data.local.*
+import com.imate.recite.core.data.remote.*
+import com.imate.recite.core.domain.*
+import com.imate.recite.feature.review.*
+import com.imate.recite.feature.settings.SettingsRepository
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.serializer
+import java.io.File
+
+class ImportCoordinator(private val db: AppDatabase, private val pipeline: DocumentPipeline,
+    private val client: DeepSeekClient, private val settings: SettingsRepository) {
+    private val dao = db.imports()
+    private val lock = Mutex()
+    val jobs = dao.observeJobs()
+    val documents = dao.observeDocuments()
+    val usage = dao.observeUsage()
+    fun chunks(id: String) = dao.observeChunks(id)
+    fun drafts(id: String) = dao.observeDrafts(id)
+
+    suspend fun recover() = db.withTransaction {
+        dao.interruptUsage()
+        dao.activeJobs().filter { it.state in listOf("RUNNING", "PREPARING") }.forEach { job ->
+            dao.chunks(job.id).filter { it.state == "RUNNING" }.forEach { dao.updateChunk(it.copy(state = "INTERRUPTED", lastError = "进程已终止，费用未知")) }
+            dao.updateJob(job.copy(state = "INTERRUPTED", error = "请手动继续任务"))
+        }
+    }
+
+    suspend fun stage(uri: Uri): String = withContext(Dispatchers.IO) { lock.withLock {
+        check(dao.activeJobs().isEmpty()) { "请先完成或取消已有导入任务" }
+        val source = pipeline.stage(uri)
+        val job = ImportJob(documentId = source.id)
+        try {
+            db.withTransaction { dao.insertDocument(source); dao.insertJob(job) }
+        } catch (e: Throwable) { File(pipeline.directory, source.privateFilePath!!).delete(); throw e }
+        prepare(job)
+        job.id
+    } }
+
+    private suspend fun prepare(job: ImportJob) {
+        try {
+            dao.updateJob(job.copy(state = "PREPARING", error = null))
+            val source = requireNotNull(dao.document(job.documentId))
+            val extracted = TextCleaner.clean(pipeline.extract(source))
+            val plans = ChunkPlanner.plan(extracted.lines)
+            require(plans.isNotEmpty()) { "清理后无正文可解析" }
+            val chunks = plans.mapIndexed { index, plan ->
+                val file = File(pipeline.directory, "${job.id}-$index.json")
+                file.writeText(Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SourceLine.serializer()), plan.lines))
+                ImportChunk(jobId = job.id, ordinal = index, primaryStart = plan.start, primaryEnd = plan.end,
+                    overlapStart = plan.overlapStart, textRef = file.name)
+            }
+            db.withTransaction {
+                dao.clearChunks(job.id)
+                chunks.forEach { dao.insertChunk(it) }
+                dao.updateJob(job.copy(state = "READY", totalChunks = chunks.size, diagnostics = extracted.diagnostics.joinToString("\n"), error = null))
+            }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { dao.updateJob(job.copy(state = "INTERRUPTED", error = "提取已暂停")) }; throw e
+        } catch (e: Exception) { dao.updateJob(job.copy(state = "FAILED", error = e.message?.take(200) ?: "文档提取失败")); throw e }
+    }
+
+    private fun lines(chunk: ImportChunk): List<SourceLine> = Json.decodeFromString(File(pipeline.directory, chunk.textRef).readText())
+    private fun price(prefs: Preferences, input: Long, output: Long): Double = (input * prefs.priceInput + output * prefs.priceOutput) / 1_000_000
+    suspend fun testConnection() = withContext(Dispatchers.IO) {
+        val prefs = settings.preferences.first()
+        client.requireKey()
+        val attempt = ApiUsage(jobId = null, chunkId = null, model = prefs.model, estimatedCost = price(prefs, 1000, MAX_OUTPUT.toLong()),
+            priceVersion = "配置/${prefs.priceInput}/${prefs.priceOutput}")
+        dao.insertUsage(attempt)
+        try {
+            val result = client.parse(listOf(SourceLine("P1-S1", "示例", "什么是测试？这是一个虚构示例。")), listOf("其他"), prefs)
+            finishUsage(attempt, result.usage, "SUCCESS", prefs)
+        } catch (e: ApiException) { finishUsage(attempt, e.usage, if (e.usage != null) "FAILED" else "UNKNOWN", prefs); throw e }
+        catch (e: CancellationException) { withContext(NonCancellable) { dao.updateUsage(attempt.copy(outcome = "UNKNOWN")) }; throw e }
+    }
+    suspend fun quote(id: String): Double = withContext(Dispatchers.IO) {
+        val prefs = settings.preferences.first()
+        dao.chunks(id).filter { it.state != "SUCCESS" }.sumOf { price(prefs, (lines(it).sumOf { item -> item.clean.length } + 1500).toLong(), MAX_OUTPUT.toLong()) }
+    }
+
+    suspend fun run(id: String, only: String? = null) = withContext(Dispatchers.IO) { lock.withLock {
+        var job = requireNotNull(dao.job(id))
+        require(job.state !in setOf("CONFIRMED", "CANCELLED")) { "任务已经结束" }
+        if (dao.chunks(id).isEmpty()) { prepare(job); return@withLock }
+        val prefs = settings.preferences.first()
+        val categories = db.library().categories().map { it.name }
+        val source = requireNotNull(dao.document(job.documentId))
+        val fingerprint = sha256("extract1-clean1-chunk1-$PROMPT_VERSION-schema1-${prefs.model}-none-0-$MAX_OUTPUT-${categories.joinToString()}".toByteArray())
+        if (job.configFingerprint.isNotBlank() && job.configFingerprint != fingerprint && dao.chunks(id).any { it.state == "SUCCESS" })
+            error("模型或分类候选已变更，请取消后重新导入以保持解析配置一致")
+        job = job.copy(state = "RUNNING", configFingerprint = fingerprint, error = null)
+        dao.updateJob(job)
+        try {
+            for (chunk in dao.chunks(id).filter { it.state != "SUCCESS" && (only == null || it.id == only) }) {
+                coroutineContext.ensureActive()
+                val texts = lines(chunk)
+                val key = sha256("${source.fileHash}-$fingerprint-${Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SourceLine.serializer()), texts)}".toByteArray())
+                val cached = dao.cache(key)
+                if (cached != null) {
+                    saveResult(job.id, chunk.copy(cacheKey = key), networkJson.decodeFromString(cached.resultJson), texts)
+                    continue
+                }
+                client.requireKey()
+                var succeeded = false
+                for (retry in 0..2) {
+                    val reservation = price(prefs, (texts.sumOf { it.clean.length } + 1500).toLong(), MAX_OUTPUT.toLong())
+                    if (dao.usage(id).sumOf { it.estimatedCost } + reservation > prefs.budget) {
+                        dao.updateJob(requireNotNull(dao.job(id)).copy(state = "PAUSED_BUDGET", error = "预算不足，请在设置确认预算后继续")); return@withLock
+                    }
+                    val attempt = ApiUsage(jobId = id, chunkId = chunk.id, model = prefs.model, estimatedCost = reservation,
+                        priceVersion = "配置/${prefs.priceInput}/${prefs.priceOutput}")
+                    val running = requireNotNull(dao.chunks(id).find { it.id == chunk.id }).copy(state = "RUNNING", cacheKey = key,
+                        attemptCount = chunk.attemptCount + retry + 1, lastError = null)
+                    db.withTransaction { dao.insertUsage(attempt); dao.updateChunk(running) }
+                    try {
+                        val output = client.parse(texts, categories, prefs)
+                        db.withTransaction {
+                            finishUsage(attempt, output.usage, "SUCCESS", prefs)
+                            saveResult(id, running, output.result, texts)
+                        }
+                        succeeded = true; break
+                    } catch (e: CancellationException) {
+                        withContext(NonCancellable) { db.withTransaction { dao.updateUsage(attempt.copy(outcome = "UNKNOWN")); dao.updateChunk(running.copy(state = "INTERRUPTED", lastError = "请求已取消，费用未知")) } }
+                        throw e
+                    } catch (e: ApiException) {
+                        db.withTransaction {
+                            finishUsage(attempt, e.usage, if (e.usage != null) "FAILED" else "UNKNOWN", prefs)
+                            dao.updateChunk(running.copy(state = "FAILED", lastError = e.message))
+                        }
+                        if (e.code in listOf(400, 401, 402, 403)) {
+                            dao.updateJob(requireNotNull(dao.job(id)).copy(state = "PAUSED", error = e.message)); return@withLock
+                        }
+                        if (e.networkUnavailable) {
+                            val current = requireNotNull(dao.job(id))
+                            dao.updateJob(current.copy(state = "WAITING_NETWORK", error = e.message)); return@withLock
+                        }
+                        // No automatic retry for a timeout with unknown service-side outcome.
+                        if (retry < 2 && e.code != null && (e.code == 429 || e.code >= 500) && (e.retryAfter ?: 0) <= 120) {
+                            delay(maxOf((e.retryAfter ?: 0) * 1000, (1L shl retry) * 1000 + kotlin.random.Random.nextLong(500)))
+                        } else break
+                    } catch (e: Exception) {
+                        db.withTransaction { dao.updateUsage(attempt.copy(outcome = "UNKNOWN")); dao.updateChunk(running.copy(state = "FAILED", lastError = "无法完成请求")) }
+                        dao.updateJob(requireNotNull(dao.job(id)).copy(state = "PAUSED", error = e.message?.take(200))); return@withLock
+                    }
+                }
+                if (!succeeded && only != null) break
+            }
+            val current = requireNotNull(dao.job(id))
+            val all = dao.chunks(id)
+            dao.updateJob(current.copy(state = if (all.all { it.state == "SUCCESS" }) "REVIEW" else "PARTIAL", error = null))
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { dao.updateJob(requireNotNull(dao.job(id)).copy(state = "PAUSED", error = "已暂停，请手动继续")) }; throw e
+        } catch (e: Exception) {
+            dao.updateJob(requireNotNull(dao.job(id)).copy(state = "PAUSED", error = e.message?.take(200))); throw e
+        }
+    } }
+
+    private suspend fun finishUsage(attempt: ApiUsage, usage: CompletionUsage?, outcome: String, prefs: Preferences) {
+        dao.updateUsage(attempt.copy(outcome = outcome, inputTokens = usage?.prompt_tokens, outputTokens = usage?.completion_tokens,
+            estimatedCost = if (usage != null) price(prefs, usage.prompt_tokens, usage.completion_tokens) else attempt.estimatedCost))
+    }
+
+    private suspend fun saveResult(jobId: String, chunk: ImportChunk, result: ParseResult, texts: List<SourceLine>) = db.withTransaction {
+        val json = Json.encodeToString(ParseResult.serializer(), result)
+        dao.insertCache(ParseCache(chunk.cacheKey, json))
+        val existing = dao.drafts(jobId).toMutableList()
+        for (item in result.items) {
+            val sources = item.source.map { SourceResolver.resolve(it, texts) }
+            val warnings = item.warnings + result.warnings + listOfNotNull(
+                "NO_ANSWER".takeIf { item.answer.isNullOrBlank() }, "LOW_CONFIDENCE".takeIf { item.confidence == null || item.confidence < 0.7 },
+                "SOURCE_UNVERIFIED".takeIf { sources.isEmpty() || sources.any { !it.verified } }, "CROSS_CHUNK".takeIf { item.leftOpen || item.rightOpen })
+            val draft = ParseDraft(jobId = jobId, chunkId = chunk.id, categorySuggestion = item.category, title = item.title,
+                answer = item.answer?.takeIf { it.isNotBlank() }, confidence = item.confidence,
+                warningsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), warnings.distinct()),
+                anchorsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResolvedSource.serializer()), sources))
+            val match = existing.firstOrNull { old ->
+                val oldSources = networkJson.decodeFromString<List<ResolvedSource>>(old.anchorsJson)
+                (old.edited || normalizeTitle(old.title) == normalizeTitle(draft.title)) && sources.any { s -> s.verified && oldSources.any { it.verified && it.startAnchor == s.startAnchor } }
+            }
+            if (match == null) { dao.insertDraft(draft); existing += draft }
+            else if (match.edited && match.lifecycle == "ACTIVE") {
+                val replacement = DraftReplacement(draft.categorySuggestion, draft.title, draft.answer, draft.confidence, draft.warningsJson, draft.anchorsJson)
+                dao.updateDraft(match.copy(replacementJson = Json.encodeToString(DraftReplacement.serializer(), replacement)))
+            } else if (match.lifecycle == "ACTIVE" && !match.edited && (match.answer == draft.answer || (match.answer != null && draft.answer != null &&
+                (match.answer.contains(draft.answer) || draft.answer.contains(match.answer))))) {
+                val oldSources = Json.decodeFromString<List<ResolvedSource>>(match.anchorsJson)
+                val answer = listOfNotNull(match.answer, draft.answer).maxByOrNull { it.length }
+                dao.updateDraft(match.copy(answer = answer, anchorsJson = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResolvedSource.serializer()), (oldSources + sources).distinct())))
+            } else if (match.lifecycle == "ACTIVE" && !match.edited) {
+                dao.insertDraft(draft.copy(warningsJson = "[\"CROSS_CHUNK\",\"POSSIBLE_DUPLICATE\"]")); existing += draft
+            }
+        }
+        dao.updateChunk(chunk.copy(state = "SUCCESS", resultJson = json, lastError = null))
+        val job = requireNotNull(dao.job(jobId)); dao.updateJob(job.copy(reviewRevision = job.reviewRevision + 1))
+    }
+
+    suspend fun cancel(id: String) = lock.withLock {
+        val job = requireNotNull(dao.job(id)); require(job.state != "CONFIRMED")
+        dao.updateJob(job.copy(state = "CANCELLED"))
+    }
+
+    suspend fun removeDocument(id: String) = withContext(Dispatchers.IO) { lock.withLock {
+        val job = requireNotNull(dao.job(id)); require(job.state in listOf("CONFIRMED", "CANCELLED")) { "请先确认或取消任务" }
+        val source = requireNotNull(dao.document(job.documentId))
+        source.privateFilePath?.let { File(pipeline.directory, it).delete() }
+        dao.chunks(job.id).forEach { File(pipeline.directory, it.textRef).delete() }
+        dao.updateDocument(source.copy(privateFilePath = null, removedAt = now()))
+    } }
+
+    suspend fun clearCache() = lock.withLock { dao.clearCache() }
+
+    suspend fun splitChunk(id: String, chunkId: String) = withContext(Dispatchers.IO) { lock.withLock {
+        db.withTransaction {
+            val job = requireNotNull(dao.job(id)); require(job.state in listOf("PARTIAL", "PAUSED", "INTERRUPTED"))
+            val chunks = dao.chunks(id); val chunk = requireNotNull(chunks.find { it.id == chunkId })
+            require(chunk.state != "SUCCESS")
+            val texts = lines(chunk); require(texts.size > 1) { "该块已无法按段拆分，请人工审核或重新拆分文件" }
+            val midpoint = texts.size / 2
+            chunks.filter { it.ordinal > chunk.ordinal }.asReversed().forEach { dao.updateChunk(it.copy(ordinal = it.ordinal + 1)) }
+            val left = File(pipeline.directory, "${chunk.id}-left.json")
+            val right = File(pipeline.directory, "${chunk.id}-right.json")
+            left.writeText(Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SourceLine.serializer()), texts.take(midpoint)))
+            right.writeText(Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SourceLine.serializer()), texts.drop(midpoint)))
+            val split = (chunk.overlapStart + midpoint).coerceIn(chunk.primaryStart, chunk.primaryEnd)
+            dao.updateChunk(chunk.copy(primaryEnd = split, textRef = left.name, state = "PENDING", cacheKey = "", lastError = null))
+            dao.insertChunk(ImportChunk(jobId = id, ordinal = chunk.ordinal + 1, primaryStart = split, primaryEnd = chunk.primaryEnd,
+                overlapStart = split, textRef = right.name))
+            dao.updateJob(job.copy(totalChunks = job.totalChunks + 1))
+        }
+    } }
+}
