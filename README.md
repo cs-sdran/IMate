@@ -23,17 +23,6 @@
 
 <!-- 后续补充真实导入审核和背诵截图：docs/screenshots/import.jpg、docs/screenshots/quiz.jpg。 -->
 
-## 为什么做这个
-
-准备计算机面试时，我习惯把 Java、JVM、Redis、MySQL、计算机网络等面试题，以及自己做过的项目整理到 PDF 或 Word 文档里。资料积累得越多，复习时反而越容易迷失方向。
-
-- 文档太长，需要反复翻页，题目和答案又容易一起看到。
-- 同一个知识点在不同资料中出现多次，手动整理费时。
-- 已经会背的题与尚未掌握的题没有明确区分，学习进度难以追踪。
-- 项目面试题与通用知识题混在一起，难以针对某个方向集中准备。
-
-IMate 把这个过程变成一个连续的工作流，从资料导入、自动提取、人工审核，到日常刷题和进度管理。题库由自己维护，学习记录保存在自己的设备上。
-
 ## 核心亮点
 
 - **自动整理面试资料**：导入 PDF 或 DOCX，提取文本、切分问答并为通用题建议知识分类；项目题按照指定仓库集中管理。
@@ -90,10 +79,10 @@ IMate 把这个过程变成一个连续的工作流，从资料导入、自动�
 
 ### 2. 获取项目
 
-将下面地址替换为实际 GitHub 仓库地址，克隆到本地，并用 Android Studio 打开项目根目录。
+克隆仓库到本地，并用 Android Studio 打开项目根目录。
 
 ~~~bash
-git clone "https://github.com/YOUR_USERNAME/YOUR_REPOSITORY.git" IMate
+git clone https://github.com/cs-sdran/IMate.git
 cd IMate
 ~~~
 

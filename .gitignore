@@ -10,3 +10,26 @@ local.properties
 *.apk
 *.log
 .env
+.env.*
+*.pem
+*.key
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+backup-*.json
+imate-backup-*.json
+backups/
+exports/
+private/
+*.pdf
+*.doc
+*.docx
+# Only the repository's synthetic regression fixtures are intended for version control.
+!fixtures/broken.pdf
+!fixtures/columns.pdf
+!fixtures/ordinary.pdf
+!fixtures/scan-like.pdf
+!fixtures/table-code.docx
