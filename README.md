@@ -2,7 +2,15 @@
 
 一款为计算机面试准备而开发的个人 Android App。导入 PDF 或 Word 资料，利用 DeepSeek 自动分类、提取题目与答案，生成可以反复背诵的本地题库，并用三种学习状态追踪复习进度。
 
-**Android 8.0+ · Kotlin · Jetpack Compose · Room · v0.2.2-dev**
+[![IMate v0.2.2-dev](https://img.shields.io/badge/IMate-v0.2.2--dev-007ec6)](https://github.com/cs-sdran/IMate/releases/tag/v0.2.2-dev)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84)](app/build.gradle.kts)
+[![Kotlin 2.0.21](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF)](gradle/libs.versions.toml)
+[![JDK 17](https://img.shields.io/badge/JDK-17-ED8B00)](app/build.gradle.kts)
+[![Jetpack Compose BOM 2024.12.01](https://img.shields.io/badge/Compose%20BOM-2024.12.01-4285F4)](gradle/libs.versions.toml)
+[![Room 2.6.1](https://img.shields.io/badge/Room-2.6.1-2E7D32)](gradle/libs.versions.toml)
+[![Gradle 8.10.2](https://img.shields.io/badge/Gradle-8.10.2-02303A)](gradle/wrapper/gradle-wrapper.properties)
+
+**[下载 Android APK](https://github.com/cs-sdran/IMate/releases/download/v0.2.2-dev/IMate-v0.2.2-dev.apk)** · [查看所有版本](https://github.com/cs-sdran/IMate/releases)
 
 ## 项目截图
 
