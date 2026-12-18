@@ -12,7 +12,8 @@ import kotlinx.coroutines.withContext
 
 @Serializable enum class DuplicateAction { KEEP, SKIP, MERGE_SOURCE, UPDATE }
 @Serializable data class DuplicateDecision(val action: DuplicateAction, val targetId: String? = null)
-data class CommitSummary(val added: Int, val updated: Int, val skipped: Int)
+data class CommitSummary(val added: Int, val updated: Int, val skipped: Int, val deduplicated: Int = 0)
+data class DuplicateReview(val exactIds: Set<String> = emptySet(), val similarIds: Set<String> = emptySet())
 
 class ReviewRepository(private val db: AppDatabase) {
     private val dao = db.imports()
@@ -26,10 +27,19 @@ class ReviewRepository(private val db: AppDatabase) {
     private suspend fun bump(job: ImportJob) = dao.updateJob(job.copy(reviewRevision = job.reviewRevision + 1, updatedAt = now()))
 
     suspend fun duplicates(title: String): List<Question> = withContext(Dispatchers.Default) { library.questions().filter { DuplicateDetector.similarity(title, it.title) >= 0.75 }.take(20) }
-    suspend fun duplicateIds(drafts: List<ParseDraft>): Set<String> = withContext(Dispatchers.Default) {
+    suspend fun duplicateReview(drafts: List<ParseDraft>): DuplicateReview = withContext(Dispatchers.Default) {
         val questions = library.questions()
-        drafts.filter { draft -> questions.any { DuplicateDetector.similarity(draft.title, it.title) >= 0.75 } ||
-            drafts.any { other -> other.id != draft.id && DuplicateDetector.similarity(other.title, draft.title) >= 0.75 } }.map { it.id }.toSet()
+        val existingTitles = questions.map { DuplicateDetector.exactKey(it.title) }.toSet()
+        val draftCounts = drafts.groupingBy { DuplicateDetector.exactKey(it.title) }.eachCount()
+        val exact = drafts.filter { draft ->
+            val title = DuplicateDetector.exactKey(draft.title)
+            title.isNotBlank() && (title in existingTitles || (draftCounts[title] ?: 0) > 1)
+        }.map { it.id }.toSet()
+        val similar = drafts.filter { draft ->
+            draft.id !in exact && (questions.any { DuplicateDetector.similarity(draft.title, it.title) >= 0.75 } ||
+                drafts.any { other -> other.id != draft.id && DuplicateDetector.similarity(other.title, draft.title) >= 0.75 })
+        }.map { it.id }.toSet()
+        DuplicateReview(exact, similar)
     }
 
     suspend fun decide(jobId: String, id: String, decision: DuplicateDecision) = db.withTransaction {
@@ -92,27 +102,44 @@ class ReviewRepository(private val db: AppDatabase) {
         val document = requireNotNull(dao.document(job.documentId))
         val active = dao.drafts(jobId).filter { it.lifecycle == "ACTIVE" }
         require(active.isNotEmpty()) { "没有可确认题目" }
-        val possibleDuplicates = duplicateIds(active)
-        require(active.all { it.id !in possibleDuplicates || it.duplicateDecisionJson != null || decisions.containsKey(it.id) }) { "请逐项选择疑似重复题目的处理方式" }
-        var added = 0; var updated = 0; var skipped = 0
+        var added = 0; var updated = 0; var skipped = 0; var deduplicated = 0
         val categories = library.categories().toMutableList()
+        // Calculate the more conservative duplicate key from saved titles, including titles created by older versions.
+        val knownQuestions = library.questions().associate { it.id to (DuplicateDetector.exactKey(it.title) to it) }.toMutableMap()
         for (draft in active) {
             require(draft.title.isNotBlank() && draft.categorySuggestion.isNotBlank())
             val decision = draft.duplicateDecisionJson?.let { Json.decodeFromString<DuplicateDecision>(it) } ?: decisions[draft.id] ?: DuplicateDecision(DuplicateAction.KEEP)
             if (decision.action == DuplicateAction.SKIP) {
                 dao.updateDraft(draft.copy(lifecycle = "SKIPPED")); skipped++; continue
             }
-            val category = categories.find { it.normalizedName == normalizeName(draft.categorySuggestion) } ?: Category(name = draft.categorySuggestion.trim(), sortOrder = categories.size).also {
-                library.insertCategory(it); categories += it
-            }
+            val key = DuplicateDetector.exactKey(draft.title)
+            val existing = if (decision.action == DuplicateAction.KEEP && key.isNotBlank()) {
+                knownQuestions.values.asSequence().filter { it.first == key }.map { it.second }
+                    .minWithOrNull(compareBy<Question> { it.createdAt }.thenBy { it.id })
+            } else null
             val question = when (decision.action) {
-                DuplicateAction.KEEP -> Question(categoryId = category.id, title = draft.title, answer = draft.answer).also { library.insertQuestion(it); added++ }
+                DuplicateAction.KEEP -> if (existing != null) {
+                    deduplicated++
+                    // Keep the existing question's identity, category and learning progress.
+                    // A later copy may supply an answer only when the retained question has none.
+                    if (existing.answer.isNullOrBlank() && !draft.answer.isNullOrBlank()) {
+                        existing.copy(answer = draft.answer, updatedAt = now()).also { library.updateQuestion(it) }
+                    } else existing
+                } else {
+                    val category = categories.find { it.normalizedName == normalizeName(draft.categorySuggestion) }
+                        ?: Category(name = draft.categorySuggestion.trim(), sortOrder = categories.size).also {
+                            library.insertCategory(it); categories += it
+                        }
+                    Question(categoryId = category.id, title = draft.title, answer = draft.answer).also { library.insertQuestion(it); added++ }
+                }
                 DuplicateAction.MERGE_SOURCE -> requireNotNull(library.question(requireNotNull(decision.targetId))).also { updated++ }
                 DuplicateAction.UPDATE -> requireNotNull(library.question(requireNotNull(decision.targetId))).let {
                     val value = it.copy(title = draft.title, answer = draft.answer, normalizedTitleHash = titleHash(draft.title), updatedAt = now()); library.updateQuestion(value); updated++; value
                 }
                 DuplicateAction.SKIP -> error("已跳过")
             }
+            // Subsequent drafts match both retained questions and questions inserted earlier in this transaction.
+            knownQuestions[question.id] = DuplicateDetector.exactKey(question.title) to question
             Json.decodeFromString<List<ResolvedSource>>(draft.anchorsJson).forEach { evidence ->
                 val entry = QuestionSource(questionId = question.id, documentId = document.id, sourceNameSnapshot = document.originalName,
                     sourceHash = document.fileHash, locator = evidence.locator, rawExcerpt = evidence.rawExcerpt, anchorVerified = evidence.verified)
@@ -121,6 +148,6 @@ class ReviewRepository(private val db: AppDatabase) {
             dao.updateDraft(draft.copy(lifecycle = "COMMITTED", committedQuestionId = question.id))
         }
         dao.updateJob(job.copy(state = "CONFIRMED", committedAt = now(), reviewRevision = job.reviewRevision + 1))
-        CommitSummary(added, updated, skipped)
+        CommitSummary(added, updated, skipped, deduplicated)
     }
 }

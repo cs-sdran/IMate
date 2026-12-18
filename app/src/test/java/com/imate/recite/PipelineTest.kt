@@ -24,4 +24,17 @@ class PipelineTest {
         val line = SourceLine("D1", "段 1", "    int x = 2;")
         assertEquals(line, TextCleaner.clean(Extraction(listOf(line), emptyList())).lines.single())
     }
+
+    @Test fun automaticDeduplicationRequiresExactNormalizedTitle() {
+        assertEquals(DuplicateDetector.exactKey("1. Ｊava 8？"), DuplicateDetector.exactKey("Java 8"))
+        assertNotEquals(DuplicateDetector.exactKey("Java 8"), DuplicateDetector.exactKey("Java 17"))
+        assertNotEquals(DuplicateDetector.exactKey("Redis 过期策略"), DuplicateDetector.exactKey("Redis 淘汰策略"))
+        assertTrue(DuplicateDetector.exactKey("1. ?").isBlank())
+        assertNotEquals(DuplicateDetector.exactKey("1.2 API 的行为"), DuplicateDetector.exactKey("2 API 的行为"))
+        assertEquals(DuplicateDetector.exactKey("1. 1.2 API 的行为"), DuplicateDetector.exactKey("1.2 API 的行为"))
+        val a = "Java 17 中 HashMap 如何扩容以及为什么"
+        val b = "Java 21 中 HashMap 如何扩容以及为什么"
+        assertTrue(DuplicateDetector.similarity(a, b) >= 0.75)
+        assertNotEquals(DuplicateDetector.exactKey(a), DuplicateDetector.exactKey(b))
+    }
 }

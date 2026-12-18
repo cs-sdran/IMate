@@ -1,6 +1,7 @@
 package com.imate.recite.feature.review
 
 import com.imate.recite.core.data.remote.Evidence
+import com.imate.recite.core.domain.normalizeName
 import com.imate.recite.core.domain.normalizeTitle
 import com.imate.recite.feature.importer.SourceLine
 import kotlinx.serialization.Serializable
@@ -24,6 +25,10 @@ object SourceResolver {
 }
 
 object DuplicateDetector {
+    // A decimal version at the start of a question is not a numbered list marker.
+    fun exactKey(title: String): String = normalizeName(title)
+        .replace(Regex("^\\d+(?:[、)]|\\.(?!\\d))\\s*"), "").trimEnd('?', '？').trimEnd()
+
     fun similarity(a: String, b: String): Double {
         val left = normalizeTitle(a); val right = normalizeTitle(b)
         if (left == right) return 1.0

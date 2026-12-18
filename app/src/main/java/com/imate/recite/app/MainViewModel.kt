@@ -6,8 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.imate.recite.core.data.local.*
 import com.imate.recite.core.domain.*
-import com.imate.recite.feature.importer.SourceLine
 import com.imate.recite.feature.review.DuplicateDecision
+import com.imate.recite.feature.review.DuplicateReview
 import com.imate.recite.feature.settings.RestorePreview
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -36,7 +36,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val selectedJob = MutableStateFlow<String?>(null)
     val chunks = selectedJob.flatMapLatest { if (it == null) flowOf(emptyList()) else services.importer.chunks(it) }.stateIn(viewModelScope, sharing, emptyList())
     val drafts = selectedJob.flatMapLatest { if (it == null) flowOf(emptyList()) else services.review.drafts(it) }.stateIn(viewModelScope, sharing, emptyList())
-    val duplicateIds = drafts.mapLatest { services.review.duplicateIds(it) }.stateIn(viewModelScope, sharing, emptySet())
+    val duplicateReview = drafts.mapLatest { services.review.duplicateReview(it) }.stateIn(viewModelScope, sharing, DuplicateReview())
     val usage = services.importer.usage.stateIn(viewModelScope, sharing, emptyList())
     val keyPresent = MutableStateFlow(services.secrets.configured())
     val message = MutableStateFlow<String?>(null)
@@ -115,7 +115,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun confirm(job: ImportJob, decisions: Map<String, DuplicateDecision>, done: () -> Unit) = execute {
         val result = services.review.confirm(job.id, job.reviewRevision, decisions, true)
-        try { services.backups.automatic(true); refreshBackups(); message.value = "新增 ${result.added}，更新 ${result.updated}，跳过 ${result.skipped}，备份成功" }
+        try { services.backups.automatic(true); refreshBackups(); message.value = "新增 ${result.added}，自动去重 ${result.deduplicated}，更新 ${result.updated}，跳过 ${result.skipped}，备份成功" }
         catch (e: Exception) { message.value = "已入库，但自动备份失败，请手动导出" }
         done()
     }
