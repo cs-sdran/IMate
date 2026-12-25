@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.imate.recite.core.data.local.*
 import com.imate.recite.core.domain.*
 import com.imate.recite.core.data.repository.SaveQuestionResult
+import com.imate.recite.core.data.remote.ApiException
 import com.imate.recite.feature.review.DuplicateDecision
 import com.imate.recite.feature.review.DuplicateReview
 import com.imate.recite.feature.settings.RestorePreview
@@ -17,6 +18,13 @@ import java.io.File
 
 data class QuestionFilter(val category: String? = null, val status: QuestionStatus? = null, val keyword: String = "", val limit: Int = 100,
     val kind: BankKind = BankKind.GENERAL_CATEGORY)
+
+sealed interface ConnectionTest {
+    data object Idle : ConnectionTest
+    data object Running : ConnectionTest
+    data object Passed : ConnectionTest
+    data class Failed(val description: String) : ConnectionTest
+}
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel(app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
@@ -49,6 +57,8 @@ class MainViewModel(app: Application, private val savedState: SavedStateHandle) 
     val duplicateReview = drafts.mapLatest { services.review.duplicateReview(it) }.stateIn(viewModelScope, sharing, DuplicateReview())
     val usage = services.importer.usage.stateIn(viewModelScope, sharing, emptyList())
     val keyPresent = MutableStateFlow(services.secrets.configured())
+    private val connectionTest = MutableStateFlow<ConnectionTest>(ConnectionTest.Idle)
+    val apiConnectionTest = connectionTest.asStateFlow()
     val message = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
     val importing = MutableStateFlow(false)
@@ -101,12 +111,36 @@ class MainViewModel(app: Application, private val savedState: SavedStateHandle) 
     fun start(category: String?, mode: StudyMode, kind: BankKind = BankKind.GENERAL_CATEGORY, done: () -> Unit) = execute { services.study.start(category, mode, kind); done() }
     fun resumeStudy(done: () -> Unit) = execute { services.study.reconcile(markPresented = true); done() }
     fun studyAction(id: String, action: StudyAction) = execute { services.study.apply(id, action) }
-    fun savePreferences(value: Preferences) = execute { services.settings.save(value); message.value = "设置已保存" }
-    fun saveSecret(value: String) = execute { withContext(Dispatchers.IO) { services.secrets.save(value) }; keyPresent.value = true; message.value = "Key 已加密保存" }
-    fun clearSecret() = execute { withContext(Dispatchers.IO) { services.secrets.clear() }; keyPresent.value = false }
+    fun savePreferences(value: Preferences) = execute {
+        val modelChanged = value.model.trim() != preferences.value.model
+        services.settings.save(value)
+        if (modelChanged) connectionTest.value = ConnectionTest.Idle
+        message.value = "设置已保存"
+    }
+    fun saveSecret(value: String) = execute {
+        withContext(Dispatchers.IO) { services.secrets.save(value) }
+        keyPresent.value = true
+        connectionTest.value = ConnectionTest.Idle
+        message.value = "Key 已加密保存"
+    }
+    fun clearSecret() = execute {
+        withContext(Dispatchers.IO) { services.secrets.clear() }
+        keyPresent.value = false
+        connectionTest.value = ConnectionTest.Idle
+    }
     fun testSecret() = execute {
-        services.importer.testConnection()
-        message.value = "模型连接和 JSON 解析成功"
+        connectionTest.value = ConnectionTest.Running
+        try {
+            services.importer.testConnection()
+            connectionTest.value = ConnectionTest.Passed
+        } catch (e: CancellationException) {
+            connectionTest.value = ConnectionTest.Idle
+            throw e
+        } catch (e: Exception) {
+            connectionTest.value = ConnectionTest.Failed(
+                (e as? ApiException)?.message ?: "请检查网络和已保存的 API 设置后重试。"
+            )
+        }
     }
 
     fun selectJob(id: String?) {
@@ -122,7 +156,18 @@ class MainViewModel(app: Application, private val savedState: SavedStateHandle) 
             finally { importing.value = false; selectJob(selectedJob.value) }
         }
     }
-    fun stage(uri: Uri, mode: ImportMode = ImportMode.GENERAL, targetBankId: String? = null) = importOperation { selectJob(services.importer.stage(uri, mode, targetBankId)); message.value = "本地提取完成，请检查导入结果" }
+    fun stage(uri: Uri, mode: ImportMode = ImportMode.GENERAL, targetBankId: String? = null) = importOperation {
+        val previousJobId = services.importer.jobs.first().firstOrNull()?.id
+        try {
+            selectJob(services.importer.stage(uri, mode, targetBankId))
+            message.value = "本地提取完成，请检查导入结果"
+        } catch (e: Exception) {
+            withContext(NonCancellable) {
+                services.importer.jobs.first().firstOrNull()?.id?.takeIf { it != previousJobId }?.let(::selectJob)
+            }
+            throw e
+        }
+    }
     fun repairLocal(id: String) = importOperation { val count = services.importer.repairLocal(id); message.value = "本地重新整理 $count 道编号问答，未新增 API 调用" }
     fun parse(id: String, only: String? = null) = importOperation { services.importer.run(id, only) }
     fun pause() { importTask?.cancel() }

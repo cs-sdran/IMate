@@ -100,6 +100,7 @@ class ProjectFlowTest {
 
     @Test fun v2BackupRestoresBothKindsAndLearningState() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(instrumentation.targetContext, AppDatabase::class.java).build()
+        val storage = TestStorageContext(instrumentation.targetContext)
         try {
             val library = LibraryRepository(db); library.initialize()
             val project = library.saveProject("项目备份")
@@ -107,7 +108,7 @@ class ProjectFlowTest {
                 isFavorite = true, isFuzzy = true, firstSeenAt = 10, masteredAt = 20, lastSeenAt = 20)
             db.library().insertQuestion(question)
             library.saveQuestion(null, OTHER_ID, "通用题", "答案", false, false)
-            val backup = BackupService(instrumentation.context, db, SettingsRepository(instrumentation.context))
+            val backup = BackupService(storage, db, SettingsRepository(instrumentation.targetContext))
             backup.automatic(true)
             val before = backup.history().first()
             val preview = backup.previewLocal(before)
@@ -117,6 +118,6 @@ class ProjectFlowTest {
             assertEquals(BankKind.PROJECT.name, db.library().category(project)!!.kind)
             assertEquals(question, db.library().question(question.id))
             assertEquals(1, db.library().questions(BankKind.GENERAL_CATEGORY.name).size)
-        } finally { db.close() }
+        } finally { storage.close(); db.close() }
     }
 }

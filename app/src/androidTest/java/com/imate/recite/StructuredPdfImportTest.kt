@@ -30,8 +30,9 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class StructuredPdfImportTest {
     @Test fun reprocessesExistingJobLocallyAndRetainsHumanEdits() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().context
-        PDFBoxResourceLoader.init(context)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = TestStorageContext(instrumentation.targetContext)
+        PDFBoxResourceLoader.init(instrumentation.targetContext)
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         val pipeline = DocumentPipeline(context)
         val file = File(pipeline.directory, "fixture-${newId()}.pdf")
@@ -69,7 +70,7 @@ class StructuredPdfImportTest {
                 override fun configured() = false
                 override fun get(): String? = error("Local repair must not access the API key")
             }
-            val importer = ImportCoordinator(db,pipeline,DeepSeekClient(secrets),SettingsRepository(context))
+            val importer = ImportCoordinator(db,pipeline,DeepSeekClient(secrets),SettingsRepository(instrumentation.targetContext))
             assertEquals(3, importer.repairLocal(job.id))
             val saved = imports.drafts(job.id)
             val active = saved.filter { it.lifecycle == "ACTIVE" }
@@ -84,6 +85,6 @@ class StructuredPdfImportTest {
             val summary = review.confirm(job.id, imports.job(job.id)!!.reviewRevision, emptyMap(), true)
             assertEquals(3, summary.added)
             assertEquals(3, db.library().questions(BankKind.PROJECT.name, project).size)
-        } finally { file.delete(); db.close() }
+        } finally { context.close(); db.close() }
     }
 }

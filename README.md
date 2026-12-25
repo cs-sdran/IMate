@@ -2,7 +2,7 @@
 
 一款为计算机面试准备而开发的个人 Android App。导入 PDF 或 Word 资料，利用 DeepSeek 自动分类、提取题目与答案，生成可以反复背诵的本地题库，并用三种学习状态追踪复习进度。
 
-[![IMate v0.2.2-dev](https://img.shields.io/badge/IMate-v0.2.2--dev-007ec6)](https://github.com/cs-sdran/IMate/releases/tag/v0.2.2-dev)
+[![IMate v0.3.0-dev](https://img.shields.io/badge/IMate-v0.3.0--dev-4F46E5)](https://github.com/cs-sdran/IMate/releases/tag/v0.3.0-dev)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84)](app/build.gradle.kts)
 [![Kotlin 2.0.21](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF)](gradle/libs.versions.toml)
 [![JDK 17](https://img.shields.io/badge/JDK-17-ED8B00)](app/build.gradle.kts)
@@ -10,26 +10,35 @@
 [![Room 2.6.1](https://img.shields.io/badge/Room-2.6.1-2E7D32)](gradle/libs.versions.toml)
 [![Gradle 8.10.2](https://img.shields.io/badge/Gradle-8.10.2-02303A)](gradle/wrapper/gradle-wrapper.properties)
 
-**[下载 Android APK](https://github.com/cs-sdran/IMate/releases/download/v0.2.2-dev/IMate-v0.2.2-dev.apk)** · [查看所有版本](https://github.com/cs-sdran/IMate/releases)
+**[下载 Android APK](https://github.com/cs-sdran/IMate/releases/download/v0.3.0-dev/IMate-v0.3.0-dev.apk)** · [查看所有版本](https://github.com/cs-sdran/IMate/releases)
 
 ## 项目截图
 
-以下为实际安装运行的 Android 界面截图。
+以下截图来自 Android 模拟器，使用合成测试题目展示浅色和深色界面。
 
 <table>
   <tr>
     <th>通用题库与学习进度</th>
     <th>独立项目题库</th>
-    <th>外观与 DeepSeek 配置</th>
+    <th>沉浸式背诵</th>
   </tr>
   <tr>
-    <td><img src="screenshots/library.jpg" alt="通用题库、三状态统计与知识分类" width="240"></td>
-    <td><img src="screenshots/project-bank.jpg" alt="项目专属题库与独立学习进度" width="240"></td>
-    <td><img src="screenshots/settings.jpg" alt="外观设置、答案字号和本地加密 API Key" width="240"></td>
+    <td><img src="screenshots/library.png" alt="浅色通用题库、掌握率与知识分类" width="240"></td>
+    <td><img src="screenshots/project-bank.png" alt="深色项目题库、独立进度与仓库菜单" width="240"></td>
+    <td><img src="screenshots/study.png" alt="深色背诵界面、题目进度和展开后的答案" width="240"></td>
   </tr>
 </table>
 
-<!-- 后续补充真实导入审核和背诵截图：screenshots/import.jpg、screenshots/quiz.jpg。 -->
+<table>
+  <tr>
+    <th>导入审核</th>
+    <th>分组设置</th>
+  </tr>
+  <tr>
+    <td><img src="screenshots/review.png" alt="待审核草稿、筛选与固定在顶部的入库按钮" width="240"></td>
+    <td><img src="screenshots/settings.png" alt="深色外观、答案字号和背诵顺序设置" width="240"></td>
+  </tr>
+</table>
 
 ## 核心亮点
 
@@ -51,7 +60,7 @@
 | 重复题处理 | 同范围完全重复题自动保留一条、合并来源，相似题提示人工核查 |
 | 本地题库 | 通用知识分类、独立项目仓库、三状态统计、搜索、收藏、模糊标记、分类管理 |
 | 批量操作 | 通用题批量更换分类、批量重置状态和删除；项目题在独立仓库内管理 |
-| 背诵 | 随机/顺序固定队列、题目在上、答案默认隐藏、上一题/下一题、跳过、进度、按范围刷题 |
+| 背诵 | 随机/顺序队列、答案默认隐藏、切题动效、底部操作区、基础 Markdown 与可横向滚动的代码块 |
 | 学习进度 | 已背熟题管理、单题重置、撤销最近一次标熟、恢复上一轮背诵 |
 | 备份与设置 | JSON 导出与恢复、题库自动备份、API Key 本地加密存储、API 用量与费用估计 |
 | 外观 | 浅色、深色、跟随系统；答案字号和默认背诵模式可配置 |
@@ -135,7 +144,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 1. 在 [DeepSeek 开放平台](https://platform.deepseek.com/) 创建并获取自己的 API Key。
 2. 打开 IMate，进入底部的 **设置** 页面。
 3. 找到 **DeepSeek API** 区域，填写 API Key，点击 **加密保存**。
-4. 点击 **测试** 确认接口可以访问，随后检查模型 ID、单文档预算及费用估价设置。
+4. 点击 **测试连接** 确认接口可以访问。展开 **模型、预算与用量** 可设置模型 ID、单文档预算及费用估价。
 
 当前版本默认模型为 `deepseek-flash`，模型 ID 可以在设置中修改。API Key 通过设置页保存在本地，无需写入 Kotlin 源码、Gradle 配置或 `local.properties`。
 

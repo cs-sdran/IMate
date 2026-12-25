@@ -8,6 +8,7 @@ import com.imate.recite.core.data.local.DocumentSource
 import com.imate.recite.core.domain.*
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.ensureActive
@@ -78,7 +79,14 @@ class DocumentPipeline(private val context: Context) {
         val lines = mutableListOf<SourceLine>()
         val diagnostics = mutableListOf<String>()
         var chars = 0
-        PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+        val document = try {
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+        } catch (e: InvalidPasswordException) {
+            throw IllegalArgumentException("此 PDF 需要密码，请解密后再导入。", e)
+        } catch (e: IOException) {
+            throw IllegalArgumentException("无法读取 PDF，请检查文件是否完整，或重新导出后再试。", e)
+        }
+        document.use { doc ->
             require(!doc.isEncrypted) { "加密 PDF 请解密后导入" }
             require(doc.numberOfPages <= 500) { "PDF 超过 500 页，请拆分" }
             val stripper = StyledPdfStripper().apply { sortByPosition = true }
